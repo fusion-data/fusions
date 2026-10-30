@@ -29,9 +29,15 @@
 //! xpay / 推送原语（p053 D4 增补，业务无关可复用）：`xpay`（双签名、
 //! stable_token、query_order 对账面）、`push`（消息推送验签 / AES 解密 /
 //! XML·JSON 事件解析 / 应答构造）。
+//!
+//! wxpay 原语（微信支付 APIv3·服务商模式，业务无关可复用）：`wxpay`
+//! （RSA-SHA256 签名 / 回调验签双形态 / RSAES-OAEP 敏感字段加密〔SHA-1 官方
+//! 口径〕/ AES-256-GCM 回调解密 / 账单解密族〔AES ∥ SM4-GCM〕/ typed 服务商
+//! API 最小面——官方口径锚定见模块 doc）。
 
 pub mod push;
 pub mod werun;
+pub mod wxpay;
 pub mod xpay;
 
 use std::fmt;

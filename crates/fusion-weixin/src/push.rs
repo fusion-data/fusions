@@ -27,8 +27,8 @@ type Aes256CbcDecryptor = Decryptor<Aes256>;
 
 /// EncodingAESKey 解码用宽松尾位口径：43 位 key 尾字符低 2 位为 trailing
 /// bits，MP 后台「随机生成」值约 3/4 概率非全零——严格 STANDARD 拒绝、微信
-/// 官方 SDK（Python/PHP/Node）按掩码接受（baoming UAT 2026-10-30 缺陷-1
-/// 判例）。pad 仍要求规范；密文本体是标准 base64，沿用 STANDARD。
+/// 官方 SDK（Python/PHP/Node）按掩码接受（消费方 UAT 判例，2026-10-30）。
+/// pad 仍要求规范；密文本体是标准 base64，沿用 STANDARD。
 const WX_LENIENT_B64: GeneralPurpose = GeneralPurpose::new(
   &alphabet::STANDARD,
   GeneralPurposeConfig::new()
@@ -361,7 +361,7 @@ mod tests {
   #[test]
   fn aes_key_masks_non_canonical_tail() {
     // MP 后台「随机生成」的 EncodingAESKey 尾字符低 2 位约 3/4 概率非全零
-    // （baoming UAT 2026-10-30 缺陷-1 判例）；掩码口径下解码所得 32 字节与
+    // （消费方 UAT 判例，2026-10-30）；掩码口径下解码所得 32 字节与
     // 规范形态一致（trailing bits 不参与有效位）。
     let key = [7u8; 32];
     let canon = BASE64_STANDARD.encode(key).trim_end_matches('=').to_owned();

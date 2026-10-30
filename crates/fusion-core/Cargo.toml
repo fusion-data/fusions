@@ -8,8 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish = true
 
+# 本地 lints（不继承 workspace——init_tracing 两处刻意 unsafe env::set_var
+# 触发 workspace 的 unsafe_code=warn；保持局部块并补 result_large_err=allow
+# 与 workspace 同值，避免 -D warnings 全局门在该 crate 误红）
 [lints.clippy]
 uninlined_format_args = "allow"
+result_large_err = "allow"
 
 [features]
 default = ["fusion-common/with-uuid", "with-macros"]
