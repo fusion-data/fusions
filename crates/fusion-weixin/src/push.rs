@@ -13,14 +13,28 @@
 //!   `{"ErrCode":0,"ErrMsg":"success"}`，失败平台重推 ≤15 次。
 
 use aes::Aes256;
-use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::{
+  Engine as _, alphabet,
+  engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
+};
 use cbc::Decryptor;
 use cbc::cipher::block_padding::Pkcs7;
 use cbc::cipher::{BlockDecryptMut, KeyIvInit};
 use sha1::Sha1;
 
 type Aes256CbcDecryptor = Decryptor<Aes256>;
+
+/// EncodingAESKey 解码用宽松尾位口径：43 位 key 尾字符低 2 位为 trailing
+/// bits，MP 后台「随机生成」值约 3/4 概率非全零——严格 STANDARD 拒绝、微信
+/// 官方 SDK（Python/PHP/Node）按掩码接受（baoming UAT 2026-10-30 缺陷-1
+/// 判例）。pad 仍要求规范；密文本体是标准 base64，沿用 STANDARD。
+const WX_LENIENT_B64: GeneralPurpose = GeneralPurpose::new(
+  &alphabet::STANDARD,
+  GeneralPurposeConfig::new()
+    .with_decode_allow_trailing_bits(true)
+    .with_decode_padding_mode(DecodePaddingMode::RequireCanonical),
+);
 
 #[derive(Debug, thiserror::Error)]
 pub enum PushError {
@@ -104,10 +118,11 @@ pub fn decrypt_aes_message(
   String::from_utf8(msg.to_vec()).map_err(|e| PushError::Invalid(format!("msg utf-8: {e}")))
 }
 
-/// AESKey = Base64Decode(EncodingAESKey + "=")（必须 32 字节）。
+/// AESKey = Base64Decode(EncodingAESKey + "=")（必须 32 字节；尾位 trailing
+/// bits 按微信口径掩码忽略）。
 fn aes_key(encoding_aes_key: &str) -> Result<[u8; 32], PushError> {
   let with_pad = format!("{encoding_aes_key}=");
-  let key = BASE64_STANDARD
+  let key = WX_LENIENT_B64
     .decode(with_pad.as_bytes())
     .map_err(|e| PushError::Unavailable(format!("encoding aes key base64: {e}")))?;
   key.try_into().map_err(|_| PushError::Unavailable("aes key must be 32 bytes".to_string()))
@@ -341,6 +356,22 @@ mod tests {
     assert_eq!(decrypted, msg);
     // appid 不符拒收。
     assert!(decrypt_aes_message(encoding_aes_key, &ciphertext, "other-app").is_err());
+  }
+
+  #[test]
+  fn aes_key_masks_non_canonical_tail() {
+    // MP 后台「随机生成」的 EncodingAESKey 尾字符低 2 位约 3/4 概率非全零
+    // （baoming UAT 2026-10-30 缺陷-1 判例）；掩码口径下解码所得 32 字节与
+    // 规范形态一致（trailing bits 不参与有效位）。
+    let key = [7u8; 32];
+    let canon = BASE64_STANDARD.encode(key).trim_end_matches('=').to_owned();
+    assert_eq!(aes_key(&canon).unwrap(), key);
+    let alpha = alphabet::STANDARD.as_str();
+    let last = canon.chars().last().unwrap();
+    let flipped = alpha.chars().nth(alpha.find(last).unwrap() | 1).unwrap();
+    let non_canon = format!("{}{flipped}", &canon[..canon.len() - 1]);
+    assert_ne!(last, flipped, "规范尾位低 2 位必为零，置 1 必得异字符");
+    assert_eq!(aes_key(&non_canon).unwrap(), key);
   }
 
   #[test]
