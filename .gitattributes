@@ -1,0 +1,30 @@
+# 换行符治理：仓库与所有平台工作区（含 Windows）统一 LF。
+# - text=auto：提交时文本文件的 CRLF 归一为 LF 入库；二进制自动识别、不做转换。
+# - eol=lf：checkout 一律输出 LF（属性优先级高于 core.autocrlf / core.eol）。
+* text=auto eol=lf
+
+# 二进制文件显式声明，防自动识别漏判（binary = 不转换、不 diff、不 merge）。
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.webp  binary
+*.bmp   binary
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.otf   binary
+*.eot   binary
+*.pdf   binary
+*.zip   binary
+*.gz    binary
+*.7z    binary
+*.xlsx  binary
+*.xls   binary
+*.docx  binary
+*.pptx  binary
+*.mp4   binary
+*.mp3   binary
+*.webm  binary
+*.wasm  binary
