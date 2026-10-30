@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "examples/*"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 description = "Fusion framework workspace"
 authors = ["HetuOS Team"]
 license = "LicenseRef-Proprietary"
