@@ -22,9 +22,10 @@
 //! Debug；日志仅打状态码与类别，MUST NOT 打请求 / 响应体（敏感字段面）。
 //! 错误两分类（Invalid / Unavailable）沿 crate 既有纪律。
 //!
-//! 官方向量状态：密码学原语以回环 + 形态断言承载（签名↔验签 / GCM / OAEP /
-//! SM4 / SHA1 公开测试向量）；官方示例证书向量随真实凭据联调补齐
-//! （b059 验收 1 证据轮——MUST NOT 预写未核实常量）。
+//! 官方向量状态：**签名官方算例向量已收录**（官方「如何计算请求签名」页自带
+//! 测试私钥 + 期望签名值，sign 模块测试断言逐字节一致；收录前经 openssl 独立
+//! 复算核实）。回调 GCM / OAEP 官方页无具体密文算例，以回环 + 形态断言承载，
+//! 真实凭据联调轮（M1）补端到端实证——MUST NOT 预写未核实常量。
 
 pub mod apis;
 pub mod bill;
@@ -37,9 +38,9 @@ pub mod verify;
 
 pub use apis::{
   ApplymentAuditDetail, ApplymentState, ApplymentSubmitReply, FundflowBillItem, FundflowBillReply, JsapiOrderParams,
-  JsapiOrderReply, MaxShareRatioReply, MediaUploadReply, PartnerOrderAmount, PartnerOrderQuery, ReceiverAddParams,
-  ReceiverDeleteParams, RefundParams, RefundReply, ReturnOrderParams, ReturnOrderReply, ShareOrderParams,
-  ShareOrderReply, ShareReceiverInput, ShareReceiverResult, TradeBillReply, UnsplitAmountReply,
+  JsapiOrderReply, MaxShareRatioReply, MediaUploadReply, PartnerOrderAmount, PartnerOrderQuery, PayerOpenid,
+  ReceiverAddParams, ReceiverDeleteParams, RefundParams, RefundReply, ReturnOrderParams, ReturnOrderReply,
+  ShareOrderParams, ShareOrderReply, ShareReceiverInput, ShareReceiverResult, TradeBillReply, UnsplitAmountReply,
 };
 pub use bill::{BillAlgorithm, decrypt_bill_bytes, decrypt_bill_key, sha1_hex, verify_sha1};
 pub use client::{DEFAULT_ENDPOINT_BASE, SensitiveField, WxpayClient, WxpayConfig};
@@ -196,6 +197,55 @@ mod client_tests {
   }
 
   #[tokio::test]
+  async fn jsapi_order_body_carries_required_fields() {
+    let (endpoint, handle) = spawn_mock("HTTP/1.1 200 OK", r#"{"prepay_id":"wx12prepay"}"#).await;
+    let client = WxpayClient::new(test_config(endpoint)).expect("client");
+    let reply = client
+      .jsapi_partner_order(&JsapiOrderParams {
+        sp_appid: "wxSPAPP",
+        description: "示例商品",
+        out_trade_no: "NO1",
+        notify_url: "https://notify.example.com/wxpay",
+        amount_total: 100,
+        sub_mchid: "SUB1",
+        sub_appid: Some("wxSUBAPP"),
+        payer: PayerOpenid::Sub("oSubOpenid"),
+        profit_sharing: true,
+        attach: None,
+        time_expire: None,
+      })
+      .await
+      .expect("order");
+    assert_eq!(reply.prepay_id, "wx12prepay");
+    let (request_line, _headers, body) = handle.await.expect("task");
+    assert_eq!(request_line, "POST /v3/pay/partner/transactions/jsapi");
+    let body = serde_json::from_str::<serde_json::Value>(&body).expect("body json");
+    // 官方必填族齐备性（复核缺陷-1 回归：sp_appid 不可缺）
+    assert_eq!(body["sp_appid"], "wxSPAPP", "sp_appid required");
+    assert_eq!(body["sub_appid"], "wxSUBAPP");
+    assert_eq!(body["payer"]["sub_openid"], "oSubOpenid");
+    assert_eq!(body["settle_info"]["profit_sharing"], true);
+    // sp 腿：sub_appid 缺席时拒绝（openid 同源纪律守卫）
+    let err = client
+      .jsapi_partner_order(&JsapiOrderParams {
+        sp_appid: "wxSPAPP",
+        description: "示例商品",
+        out_trade_no: "NO1",
+        notify_url: "https://notify.example.com/wxpay",
+        amount_total: 100,
+        sub_mchid: "SUB1",
+        sub_appid: None,
+        payer: PayerOpenid::Sub("oSubOpenid"),
+        profit_sharing: false,
+        attach: None,
+        time_expire: None,
+      })
+      .await
+      .expect_err("sub_openid without sub_appid");
+    assert!(matches!(err, WxpayError::Invalid { .. }), "got {err:?}");
+  }
+
+  #[tokio::test]
   async fn add_receiver_encrypts_name_and_declares_serial() {
     let (endpoint, handle) = spawn_mock("HTTP/1.1 200 OK", "{}").await;
     let client = WxpayClient::new(test_config(endpoint)).expect("client");
@@ -203,6 +253,7 @@ mod client_tests {
       .add_profitsharing_receiver(&ReceiverAddParams {
         sub_mchid: "SUB1",
         appid: "wxAPP",
+        sub_appid: None,
         account: "86693852",
         name_plaintext: "示例商户全称有限公司",
         relation_type: "SERVICE_PROVIDER",

@@ -18,8 +18,21 @@ use super::error::WxpayError;
 // 支付族（官方：JSAPI支付 / 商户订单号查询订单 / 关闭订单——partner 路径）
 // ---------------------------------------------------------------------------
 
-/// 服务商 JSAPI 下单参数（`POST /v3/pay/partner/transactions/jsapi`）。
+/// 支付者标识（官方口径：`payer.sp_openid` / `payer.sub_openid` **二选一必填**，
+/// openid 必须与下单所用 appid 同源——`Sp` 对 `sp_appid`、`Sub` 对 `sub_appid`）。
+pub enum PayerOpenid<'a> {
+  /// 用户在服务商 sp_appid 下的 openid。
+  Sp(&'a str),
+  /// 用户在特约商户 sub_appid 下的 openid（要求 `sub_appid` 同时上送）。
+  Sub(&'a str),
+}
+
+/// 服务商 JSAPI 下单参数（`POST /v3/pay/partner/transactions/jsapi`——
+/// 官方必填：sp_appid / sp_mchid / sub_mchid / description / out_trade_no / notify_url /
+/// amount / payer）。
 pub struct JsapiOrderParams<'a> {
+  /// 服务商 AppID（官方必填——与 sp_mchid 有绑定关系）。
+  pub sp_appid: &'a str,
   /// 商品描述。
   pub description: &'a str,
   /// 商户订单号（服务商商户号下唯一——本仓复用 `order_no`）。
@@ -30,10 +43,10 @@ pub struct JsapiOrderParams<'a> {
   pub amount_total: i64,
   /// 特约商户号（收款方）。
   pub sub_mchid: &'a str,
-  /// 特约商户 AppID（sub_appid 与 payer.sub_openid 成对）。
-  pub sub_appid: &'a str,
-  /// 用户在 sub_appid 下的 openid。
-  pub sub_openid: &'a str,
+  /// 特约商户 AppID（官方可选；`payer = Sub` 时必上——openid 同源纪律）。
+  pub sub_appid: Option<&'a str>,
+  /// 支付者 openid（sp/sub 二选一）。
+  pub payer: PayerOpenid<'a>,
   /// 分账标记（下单冻结——分账链前置）。
   pub profit_sharing: bool,
   /// 附加数据（回调原样返回；可空）。
@@ -74,17 +87,35 @@ pub struct PartnerOrderAmount {
 impl WxpayClient {
   /// 服务商 JSAPI 下单（官方：JSAPI下单-4012738519）。
   pub async fn jsapi_partner_order(&self, p: &JsapiOrderParams<'_>) -> Result<JsapiOrderReply, WxpayError> {
+    let payer = match &p.payer {
+      PayerOpenid::Sp(openid) => {
+        json!({ "sp_openid": openid })
+      }
+      PayerOpenid::Sub(openid) => {
+        // openid 同源纪律：sub_openid 必须由 sub_appid 转换得到（官方 payer 行口径）
+        if p.sub_appid.is_none() {
+          return Err(WxpayError::Invalid {
+            code: "PAYER_SUB_OPENID_REQUIRES_SUB_APPID".to_owned(),
+            message: "sub_openid must pair with sub_appid (official payer rule)".to_owned(),
+          });
+        }
+        json!({ "sub_openid": openid })
+      }
+    };
     let mut body = json!({
+      "sp_appid": p.sp_appid,
       "sp_mchid": self.config().mchid,
       "sub_mchid": p.sub_mchid,
-      "sub_appid": p.sub_appid,
       "description": p.description,
       "out_trade_no": p.out_trade_no,
       "notify_url": p.notify_url,
       "amount": { "total": p.amount_total, "currency": "CNY" },
-      "payer": { "sub_openid": p.sub_openid },
+      "payer": payer,
       "settle_info": { "profit_sharing": p.profit_sharing },
     });
+    if let Some(sub_appid) = p.sub_appid {
+      body["sub_appid"] = json!(sub_appid);
+    }
     if let Some(attach) = p.attach {
       body["attach"] = json!(attach);
     }
@@ -300,6 +331,8 @@ pub struct ReceiverAddParams<'a> {
   pub sub_mchid: &'a str,
   /// 服务商 AppID（必填）。
   pub appid: &'a str,
+  /// 特约商户 AppID（官方可选；PERSONAL_SUB_OPENID 型接收方与 sub_appid 同源时上送）。
+  pub sub_appid: Option<&'a str>,
   /// 接收方账号（商户号）。
   pub account: &'a str,
   /// 接收方名称明文（商户全称；小微/个体户 = 开户人姓名）——内部 OAEP 加密。
@@ -429,6 +462,9 @@ impl WxpayClient {
       "name": encrypted.ciphertext_b64,
       "relation_type": p.relation_type,
     });
+    if let Some(sub_appid) = p.sub_appid {
+      body["sub_appid"] = json!(sub_appid);
+    }
     if let Some(custom) = p.custom_relation {
       body["custom_relation"] = json!(custom);
     }
