@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "examples/*"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 description = "Fusion framework workspace"
 authors = ["HetuOS Team"]
 license = "LicenseRef-Proprietary"
@@ -144,6 +144,22 @@ sha2 = "0.11"
 sha1 = "0.11"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
+# -- 微信支付 V3（fusion-weixin wxpay 原语）：RSA-SHA256 请求签名 / 回调验签 /
+# RSAES-OAEP 敏感字段加密（SHA-1 口径——官方 Java SDK OAEPWithSHA-1AndMGF1Padding）。
+# 纯 RustCrypto 栈（与 aes / sha2 同族，不引 openssl bindings）；0.9 系为当前稳定线
+rsa = "0.9"
+# rsa 0.9 绑定 digest 0.10 家族——仓内 sha1 / sha2 已在 0.11（digest 0.11），泛型
+# 类型不互通，故并列引入 0.10（重命名隔离）专供 wxpay 的 RSA 摘要参数（Sha256 签名 / Sha1 OAEP）
+sha1-010 = { package = "sha1", version = "0.10", features = ["oid"] }
+sha2-010 = { package = "sha2", version = "0.10", features = ["oid"] }
+# rsa 0.9 的 RNG 抽象要求 rand_core 0.6（仓内 rand 0.10 = rand_core 0.9 不兼容）——独立引入
+rand_core = { version = "0.6", features = ["getrandom"] }
+# 账单解密：SM4-GCM（sub-merchant-fundflowbill algorithm=SM4_GCM）——sm4 0.6 与
+# aes-gcm 0.11 同属 cipher 0.5 家族，AesGcm<Sm4, U12> 泛型直接组合（无需独立 gcm crate）
+sm4 = "0.6"
+typenum = "1"
+# 平台证书模式：X.509 解析提取公钥 / 序列号（纯 der 实现，无 nom）
+x509-cert = "0.2"
 # hetuflow Phase E DAG guard：CEL (Common Expression Language) pure-Rust 解释器
 # json feature：G2 ForEach 用 cel::Value::json() 把 items_path 求值结果转回 serde_json 数组
 cel = { version = "0.14", features = ["json"] }
