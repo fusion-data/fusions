@@ -200,6 +200,55 @@ pub struct RefundReply {
   pub user_received_account: Option<String>,
 }
 
+/// 异常退款处理方式（官方 `type` 字段两枚举——4013080627）。
+pub enum AbnormalRefundChannel<'a> {
+  /// 退款至用户银行卡（仅限官方明示 14 家银行**借记卡**：招行 / 交通 / 农行 /
+  /// 建行 / 工商 / 中行 / 平安 / 浦发 / 中信 / 光大 / 民生 / 兴业 / 广发 / 邮储 /
+  /// 宁波银行；`bank_type` / `bank_account` / `real_name` 三件必填——后两者
+  /// 内部 OAEP 加密 + `Wechatpay-Serial` 声明）。
+  UserBankCard {
+    /// 开户银行（字符串银行标识——官方银行类型列表 4012082814）。
+    bank_type: &'a str,
+    /// 收款银行卡号明文（内部加密）。
+    bank_account: &'a str,
+    /// 收款用户姓名明文（内部加密）。
+    real_name: &'a str,
+  },
+  /// 退款至交易商户银行账户。
+  MerchantBankCard,
+}
+
+/// 发起异常退款参数（`POST /v3/refund/domestic/refunds/{refund_id}/
+/// apply-abnormal-refund`——前置 = 查询 / 通知确认 ABNORMAL；操作单族消费侧
+/// 语义〔非死终态处置、人工受理门〕归 b059 M2 saga，本层只做协议面）。
+pub struct AbnormalRefundParams<'a> {
+  /// 微信支付退款单号（path 位——申请退款受理时返回）。
+  pub refund_id: &'a str,
+  /// 特约商户号。
+  pub sub_mchid: &'a str,
+  /// 商户退款单号（原申请退款时传入）。
+  pub out_refund_no: &'a str,
+  /// 处理方式。
+  pub channel: AbnormalRefundChannel<'a>,
+}
+
+/// 发起异常退款应答（官方 4013080627；`channel = OTHER_BANKCARD` = 异常退款
+/// 已改道入账；`status` 可直达 SUCCESS——ABNORMAL → SUCCESS 迁移完成）。
+#[derive(Debug, Deserialize)]
+pub struct AbnormalRefundReply {
+  pub refund_id: Option<String>,
+  pub out_refund_no: Option<String>,
+  pub transaction_id: Option<String>,
+  pub out_trade_no: Option<String>,
+  /// ORIGINAL / BALANCE / OTHER_BALANCE / OTHER_BANKCARD（异常退款改道）。
+  pub channel: Option<String>,
+  pub user_received_account: Option<String>,
+  pub status: Option<String>,
+  pub success_time: Option<String>,
+  pub create_time: Option<String>,
+  pub funds_account: Option<String>,
+}
+
 impl WxpayClient {
   /// 申请退款（官方：申请退款-4013080625）。
   pub async fn create_refund(&self, p: &RefundParams<'_>) -> Result<RefundReply, WxpayError> {
@@ -225,6 +274,39 @@ impl WxpayClient {
     let path = format!("/v3/refund/domestic/refunds/{out_refund_no}?sub_mchid={sub_mchid}");
     let value = self.execute_json(reqwest::Method::GET, &path, None, None).await?;
     serde_json::from_value(value).map_err(|_| WxpayError::malformed("refund query reply"))
+  }
+
+  /// 发起异常退款（官方：发起异常退款-4013080627；`POST /v3/refund/domestic/
+  /// refunds/{refund_id}/apply-abnormal-refund`——ABNORMAL 非死终态的处置通道）。
+  ///
+  /// 前置：退款结果通知 / 查询退款确认 `status = ABNORMAL`（用户卡作废 / 冻结
+  /// 致原路退款失败）方可调用；应答 `status` 可直达 `SUCCESS`（迁移完成）。
+  /// `USER_BANK_CARD` 仅限官方明示 14 家银行借记卡；`bank_account` / `real_name`
+  /// 内部 OAEP 加密 + `Wechatpay-Serial` 声明。频率限制 150qps。
+  pub async fn apply_abnormal_refund(&self, p: &AbnormalRefundParams<'_>) -> Result<AbnormalRefundReply, WxpayError> {
+    let (mut body, serial_header) = match &p.channel {
+      AbnormalRefundChannel::UserBankCard { bank_type, bank_account, real_name } => {
+        let account = self.encrypt_sensitive(bank_account)?;
+        let name = self.encrypt_sensitive(real_name)?;
+        // 同一 verifier 钥加密——两密文同序列号（`Wechatpay-Serial` 单值声明）
+        debug_assert_eq!(account.serial, name.serial);
+        (
+          json!({
+            "type": "USER_BANK_CARD",
+            "bank_type": bank_type,
+            "bank_account": account.ciphertext_b64,
+            "real_name": name.ciphertext_b64,
+          }),
+          Some(account.serial),
+        )
+      }
+      AbnormalRefundChannel::MerchantBankCard => (json!({ "type": "MERCHANT_BANK_CARD" }), None),
+    };
+    body["sub_mchid"] = json!(p.sub_mchid);
+    body["out_refund_no"] = json!(p.out_refund_no);
+    let path = format!("/v3/refund/domestic/refunds/{}/apply-abnormal-refund", p.refund_id);
+    let value = self.execute_json(reqwest::Method::POST, &path, Some(&body), serial_header.as_deref()).await?;
+    serde_json::from_value(value).map_err(|_| WxpayError::malformed("abnormal refund reply"))
   }
 }
 
@@ -301,18 +383,22 @@ impl WxpayClient {
   }
 
   /// 媒体上传（官方：文件上传-4012760490——multipart，签名串 body 计空串；
-  /// meta = `{filename, sha256}`）。
+  /// meta = `{filename, sha256}`。multipart 体按次重建——主备换域重试同参）。
   pub async fn upload_media(&self, filename: &str, content: &[u8]) -> Result<MediaUploadReply, WxpayError> {
-    use reqwest::multipart::{Form, Part};
-    let sha256_hex = {
-      use sha2::Digest;
-      hex::encode(sha2::Sha256::digest(content))
+    let filename = filename.to_owned();
+    let content: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(content.to_vec());
+    let make_form = move || {
+      use reqwest::multipart::{Form, Part};
+      let sha256_hex = {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(content.as_slice()))
+      };
+      let meta = json!({ "filename": filename, "sha256": sha256_hex });
+      Form::new()
+        .text("meta", meta.to_string())
+        .part("media", Part::bytes(content.to_vec()).file_name(filename.clone()))
     };
-    let meta = json!({ "filename": filename, "sha256": sha256_hex });
-    let form = Form::new()
-      .text("meta", meta.to_string())
-      .part("media", Part::bytes(content.to_vec()).file_name(filename.to_owned()));
-    let value = self.execute_multipart("/v3/merchant/media/upload", form).await?;
+    let value = self.execute_multipart("/v3/merchant/media/upload", make_form).await?;
     serde_json::from_value(value).map_err(|_| WxpayError::malformed("media upload reply"))
   }
 }
