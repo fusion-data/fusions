@@ -162,6 +162,14 @@ impl StableTokenManager {
     }
   }
 
+  /// 缓存失效（g050 消费面）：微信侧判定令牌非法（40001 / 40014 / 42001）后由消费方
+  /// 调用，使下一次 [`token`](Self::token) 强制刷新——提前 300s 刷新余量不覆盖
+  /// 「令牌在有效期内被微信侧作废」形态（被顶号 / 手动重置等）。进程内状态置空，
+  /// 无网络往返。
+  pub fn invalidate(&self) {
+    *self.state.lock().expect("stable token lock") = None;
+  }
+
   async fn refresh(&self) -> Result<String, XpayError> {
     let body = serde_json::json!({
       "grant_type": "client_credential",
@@ -337,6 +345,26 @@ mod tests {
       pay_sig_for_api("12345", "/wxa/game/getbalance", post_body),
       "11bac6388871d29c055c7d16fbe42e8d646855b666faf89b15c815218b1b23bd"
     );
+  }
+
+  #[test]
+  fn invalidate_clears_cached_state() {
+    // 缓存在场 → invalidate → state 置空（下一次 token() 必走 refresh——提前 300s
+    // 余量不覆盖「令牌被微信侧作废」形态，消费方 40001 后强制刷新的承载）。
+    let mgr = StableTokenManager::new(
+      "http://127.0.0.1:1",
+      "appid".to_string(),
+      "secret".to_string(),
+      std::time::Duration::from_secs(1),
+    );
+    *mgr.state.lock().unwrap() = Some(StableTokenState {
+      token: "cached-token".to_string(),
+      acquired_at: Instant::now(),
+      expires_in: std::time::Duration::from_secs(7200),
+    });
+    assert!(mgr.state.lock().unwrap().is_some());
+    mgr.invalidate();
+    assert!(mgr.state.lock().unwrap().is_none(), "invalidate 后缓存必须置空");
   }
 
   #[test]
