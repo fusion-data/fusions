@@ -1,6 +1,6 @@
 ---
 status: active
-last_updated: 2026-10-14
+last_updated: 2026-11-06
 ---
 
 # 栈适配层：微信小程序 Skyline + glass-easel
@@ -36,6 +36,7 @@ last_updated: 2026-10-14
 - app.json 全局配置（renderer / componentFramework / lazyCodeLoading / rendererOptions）：[微信开放文档 · 全局配置](https://developers.weixin.qq.com/miniprogram/dev/reference/configuration/app.html)
 - 自定义 tabBar（skyline 适配要求：根组件 `pointer-events: auto` 与定位自声明）：[微信开放文档 · 自定义 tabBar](https://developers.weixin.qq.com/miniprogram/dev/framework/ability/custom-tabbar.html)
 - skyline 宿主容器根节点默认 `pointer-events: none` 的机制说明：[微信开放文档 · 全局工具栏 app-bar](https://developers.weixin.qq.com/miniprogram/dev/framework/runtime/skyline/appbar.html)
+- wx.showModal 参数表（confirmText/cancelText「最多 4 个字符」上限原文）：[微信开放文档 · wx.showModal](https://developers.weixin.qq.com/miniprogram/dev/api/ui/interaction/wx.showModal.html)
 
 ---
 
@@ -76,7 +77,7 @@ skyline WXSS 与 web CSS 的差异：
 - **z-index 只在同层级节点间有效**（无 Web 标准层叠上下文）——浮层梯子（遮罩 / 弹层 / 固定底栏 / tabBar）MUST 设计为同级节点以 z-index 分层，跨层级嵌套的 z-index 声明无效。
 - **组件样式隔离**：glass-easel 默认 `styleIsolation: isolated`——app.wxss / 页面 wxss 的类选择器不作用于自定义组件内部节点，「组件 wxss 留空复用全局类」不成立，组件 MUST 自带其 wxml 用到的全部类（2026-10-09 实证：弹层组件裸文本沉底、无遮罩无卡片；开发者工具模拟器通道。样式匹配属框架确定性语义，非 §2 命中测试类真机差，但按本节惯例版本升级时复核）。CSS 自定义属性按树继承、不受隔离影响，组件内可消费 `page` 选择器定义的变量。
 - **盒模型默认 content-box**：`rendererOptions.skyline.defaultContentBox: true`（webview 对齐推荐档）下 `width` 百分比与 `padding` 并用的节点 MUST 显式 `box-sizing: border-box`——否则 `2×(50%−gap/2)+2×padding` 超宽，`flex-wrap` 网格逐卡换行退化为单列（2026-10-09 实证：模板卡网格，模拟器通道）。
-- **flex 列内文本不回绕**：`align-items: flex-start` 的 flex 列中 `<text>` 按 fit-content（最长行）排开、不换行、溢出容器——文本子节点 SHOULD 交给默认 stretch 拉满换行，需收窄的节点单独 `align-self: flex-start`（2026-10-09 实证：卡片描述溢出卡外，模拟器通道）。
+- **flex 列内文本不回绕**：`align-items: flex-start` 的 flex 列中 `<text>` 按 fit-content（最长行）排开、不换行、溢出容器——文本子节点 SHOULD 交给默认 stretch 拉满换行，需收窄的节点单独 `align-self: flex-start`（2026-10-09 实证：卡片描述溢出卡外，模拟器通道）。**`align-items: center` 同病**（凡显式非 stretch 交叉对齐都不给 `<text>` 换行边界）：居中列内长文案按 max-content 单行排开、向可视区两侧溢出截断——需保持居中视觉的文案节点用 `align-self: stretch` + `text-align: center` 组合（stretch 取得换行边界、text-align 补偿对齐；两属性均在 skyline 完全支持列表），MUST NOT 只写 `text-align: center`（无宽度来源仍不换行）（2026-11-06 真机实证：空态提示长文案两侧截断；空态组件 + 全局镜像空态类同批收敛）。
 - 固定底栏（含 tabBar）MUST `calc(… + env(safe-area-inset-bottom))` 让位全面屏安全区：栏体**背景**延伸进安全区，可点内容让出。**吸底让位空间 MUST 放滚动内容尾部 spacer，MUST NOT 用 scroll-view 自身 `padding-bottom`**：skyline list 型 scroll-view 把自身 padding 当内容死区——子节点只在 content-box 内布局与绘制，可视底线 = 容器底边 − padding-bottom，与有无 fixed 底栏及其高度**零相关**，该 padding 整段表现为底栏上方恒定空白带（2026-10-14 实证：padding-bottom 78px+safe-area，内容恰截于容器底边 −112px 且底栏改高零响应；滚动内容尾 spacer 化后空白带消失；开发者工具模拟器通道，布局语义属确定性类非 §2 命中测试类真机差；修复经真机验收）。
 - **行内分隔线 MUST NOT 用绝对定位节点**：list 型 scroll-view 内，行数据异步 setData 触发重排时，行内 `position:absolute`（left+right+bottom 三边约束）的分隔线节点会被错位重排——横向按页面根容器解析（穿出卡片边界直至屏幕边），纵向落 flex 静态位（行垂直中心），并与原位分隔线**并存为多出的一条杂线**（2026-10-20 真机实证：设置组行值文本 `''`→异步回填后出现；取证判别口径 = 杂线横向跨度呈页面根容器几何、纵向恰为行文本块垂直中心、色值不匹配分隔线 token、条数比 wxml 分隔线节点数多一——区别于「分隔线整体错位」型）。官方兼容文档「Skyline 下 absolute 相对坐标不准」类。修复形态 = 分隔线改**行间流内元素**（无任何定位属性，侧向 inset 用 margin-left 表达），改全局形态时 MUST 先全仓盘点用位（行内 / 组内兄弟两类）逐一迁移——flex 行内的流内节点会横向占位，行内用位 MUST NOT 原地留置；流内元素结构上不可能脱离行间位置，是唯一对该错位类免疫的分隔线形态。
 
@@ -89,6 +90,10 @@ skyline + glass-easel 工具链的事件派发形态（[frontend-conventions §9
 - tap 绑定一律 `bind:tap`；容器关闭 / 含内层动作的行 handler MUST 加冒泡守卫（`e.target !== e.currentTarget` 即 return），守卫 MUST 只落在容器 / 遮罩自己的 handler 上——动作出口按钮（叶子，子节点仅文案 text / 图标）MUST NOT 与遮罩共享带守卫的 handler；导航类 handler 加 ~400ms 节流防双触发重复入栈。
 - **实证登记（待复核）**：2026-10-09 遮罩与「取消」按钮共享同一带守卫 handler → 点在按钮文案 text 上 `target` 为该子节点（glass-easel 事件对象语义，源组件 = 命中的最内节点），守卫误判为内层动作即 return，按钮标签区零反馈死钮（收货地址弹窗真机报告；JS 事件对象语义属确定性类，非 §2 命中测试类真机差）——修复与形态 = 遮罩专用带守卫 handler + 按钮独立无守卫 handler（全仓同类 10 处已按此收敛）。
 - **实证登记（待复核）**：2026-10-09 工具链下组件内 `catch:tap` 不触发（自绘导航栏返回键真点死钮，改 `bind:tap` 即活）——单例实证，基础库 / 工具升级时 MUST 复核，MAY 随版本修复转正或作废。
+- **wx.showModal 按钮文字 4 字上限 + 类型词纪律（2026-11-06 实报回流）**：confirmText/cancelText 各最多 4 个字符（官方参数表明文，见 §1.1），**超限调用直接 fail（`showModal:fail`）且弹窗整个不显示**——开发者工具模拟器 MAY 照常弹出，判定 MUST 以真机为准（§2）。三层纪律：
+  1. 按钮只放类型式短词（确定 / 取消 / 删除 / 清空 / 知道了 / 去设置 / 继续 等 ≤4 字动词或状态词）；业务宾语与流程语义（「取消抽奖」「立即终摇」「标记已领取」类）下沉 **title**（承载完整语义，无字数上限）与 **content**（承载明细，支持换行）。
+  2. **变量注入是隐性超限面**——confirmText/cancelText 绑运行时变量时字面扫描报不出：动态文案的按钮位 MUST 收敛为常量类型词，变量语义只进 title（实证：抽奖履约标记 `confirmText: label`，label 运行时 5 字 → 该弹窗整条死路）。
+  3. fail 回调 MUST 有可见兜底（toast 承接结果告知或等效反馈），MUST NOT 静默 resolve——超限 + 静默 = 操作已在服务端成功、端上零反馈，用户盲重试双落行（实证：创建成功弹窗 6 字 confirmText 超限静默，用户 7 秒后重复提交，服务端双落库）。落地形态 = **端内薄封装唯一收口**（`wx.showModal` 裸调禁用，经封装统一：fail 默认可见兜底（可定制 / 站点自带时可关）+ 4 字超限运行时回退默认按钮文案 + 旧安卓「fail cancel」取消分流；配套静态门禁扫描禁裸调）。
 
 ---
 
