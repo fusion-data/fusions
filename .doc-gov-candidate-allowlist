@@ -1,0 +1,2 @@
+# 跨仓稳定路径锚点（baoming 执行计划——fusions 根内不可达，非过期引用；b102 M0 pay.md 落档轮甄别 2026-11-10）
+CANDIDATE  docs/designs/pay.md  →  `docs/exec-plans/active/b102-fusion-pay-split.md`
