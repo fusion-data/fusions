@@ -11,12 +11,15 @@ use serde::{Deserialize, Serialize};
 /// - `oss`：`endpoint` + `bucket` + AK/SK；`root` 为可选前缀（缺省 `/`）；
 ///   `presign_endpoint` 用于 CDN/反代场景（缺省 = `endpoint`）；
 /// - `s3`：`region`（或自定义 `endpoint`）+ `bucket` + AK/SK；
-/// - `obs`：`endpoint` + `bucket` + AK/SK。
+/// - `obs`：`endpoint` + `bucket` + AK/SK；
+/// - `cos`：`endpoint` + `bucket` + AK/SK——腾讯命名差异：`access_key` 映射
+///   COS `secret_id`、`secret_key` 映射 COS `secret_key`（build_cos 分支承载，
+///   结构零变更）；上游无 presign_endpoint 位。
 ///
 /// 本类型不提供 `Default`：backend 与 root 均无隐式值，缺省语义归消费方装配层。
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StorageConfig {
-  /// 后端类型："fs" | "oss" | "s3" | "obs"。
+  /// 后端类型："fs" | "oss" | "s3" | "obs" | "cos"。
   pub backend: String,
   /// fs 根目录 / 对象存储内前缀（oss/s3/obs 缺省 `/`）。
   #[serde(default)]

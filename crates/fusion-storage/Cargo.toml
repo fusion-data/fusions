@@ -1,6 +1,9 @@
 [package]
 name = "fusion-storage"
-version.workspace = true
+# 0.3.3（baoming b102 增量，2026-11-10）：cos feature 透传 + build_operator cos
+# 分支——消费仓按 path dep 同步升版。显式版本覆盖 workspace 0.3.2（全仓
+# workspace 单版本不动，存储面单独增量）。
+version = "0.3.3"
 edition.workspace = true
 rust-version.workspace = true
 description = "Fusion object storage: opendal Operator factory (feature-gated backends) + presigned URL (native presign / fs HMAC fallback)"
@@ -20,6 +23,9 @@ fs = ["opendal/services-fs"]
 oss = ["opendal/services-oss"]
 s3 = ["opendal/services-s3"]
 obs = ["opendal/services-obs"]
+# 腾讯云 COS（baoming b102 D15：opendal services-cos 透传；StorageConfig 字段
+# 映射 = access_key → secret_id / secret_key → secret_key，见 build_operator 注释）。
+cos = ["opendal/services-cos"]
 
 [dependencies]
 # opendal 直声明而非 workspace 模板：feature 透传要求 services-* 集合由本 crate feature 决定，

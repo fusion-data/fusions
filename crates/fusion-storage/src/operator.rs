@@ -24,7 +24,8 @@ pub fn build_operator(config: &StorageConfig) -> Result<Operator, String> {
     "oss" => build_oss(config)?,
     "s3" => build_s3(config)?,
     "obs" => build_obs(config)?,
-    other => return Err(format!("Unsupported storage backend: '{other}'. Use fs, oss, s3, or obs.")),
+    "cos" => build_cos(config)?,
+    other => return Err(format!("Unsupported storage backend: '{other}'. Use fs, oss, s3, obs, or cos.")),
   };
 
   Ok(op.layer(LoggingLayer::default()))
@@ -32,7 +33,7 @@ pub fn build_operator(config: &StorageConfig) -> Result<Operator, String> {
 
 /// feature 未启用的后端分支统一错误（区别于「后端不支持」）。
 /// 仅在存在未启用后端（即任一 not-branch 桩参与编译）时被引用。
-#[cfg(not(all(feature = "fs", feature = "oss", feature = "s3", feature = "obs")))]
+#[cfg(not(all(feature = "fs", feature = "oss", feature = "s3", feature = "obs", feature = "cos")))]
 fn backend_feature_disabled(name: &str) -> String {
   format!("storage backend '{name}' is not compiled in: enable the fusion-storage cargo feature '{name}'")
 }
@@ -116,6 +117,26 @@ fn build_obs(_config: &StorageConfig) -> Result<Operator, String> {
   Err(backend_feature_disabled("obs"))
 }
 
+/// 腾讯云 COS（baoming b102 D15）。`StorageConfig` 结构零变更——通用 AK/SK
+/// 字段按厂商语义映射：`access_key` → COS `secret_id`、`secret_key` → COS
+/// `secret_key`（腾讯命名与阿里 S3 族不同）；`root` 缺省 `/` 同云后端。
+/// COS 上游无 presign_endpoint 位（CDN 场景由腾讯云自身配置承载）。
+#[cfg(feature = "cos")]
+fn build_cos(config: &StorageConfig) -> Result<Operator, String> {
+  let builder = opendal::services::Cos::default()
+    .root(config.root.as_deref().unwrap_or("/"))
+    .bucket(config.bucket.as_deref().unwrap_or(""))
+    .endpoint(config.endpoint.as_deref().unwrap_or(""))
+    .secret_id(config.access_key.as_deref().unwrap_or(""))
+    .secret_key(config.secret_key.as_deref().unwrap_or(""));
+  Operator::new(builder).map_err(|e| format!("Failed to create COS operator: {e}"))
+}
+
+#[cfg(not(feature = "cos"))]
+fn build_cos(_config: &StorageConfig) -> Result<Operator, String> {
+  Err(backend_feature_disabled("cos"))
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -194,12 +215,12 @@ mod tests {
   }
 
   /// feature-off 分支的错误指向 feature 而非「不支持」（错误分级门，D2 附带约束）。
-  /// default feature 集仅含 fs，default 档由本测试覆盖 s3/obs 的 off 分支；
+  /// default feature 集仅含 fs，default 档由本测试覆盖 s3/obs/cos 的 off 分支；
   /// --all-features 档本测试被 cfg 排除，on 分支由下方各后端构造测试接管。
-  #[cfg(not(any(feature = "s3", feature = "obs")))]
+  #[cfg(not(any(feature = "s3", feature = "obs", feature = "cos")))]
   #[test]
   fn disabled_backend_error_points_to_feature_flag() {
-    for backend in ["s3", "obs"] {
+    for backend in ["s3", "obs", "cos"] {
       let c = StorageConfig::new(backend);
       let err = build_operator(&c).unwrap_err();
       assert!(err.contains("fusion-storage cargo feature"), "backend {backend}: {err}");
@@ -246,6 +267,23 @@ mod tests {
     c.secret_key = Some("sk".to_owned());
     let op = build_operator(&c).expect("s3 operator with endpoint + region + static credentials");
     assert!(op.info().capability().presign_write, "s3 must report native presign_write capability");
+  }
+
+  /// 腾讯 COS 静态凭据构造（baoming b102——secret_id/secret_key 映射经通用
+  /// access_key/secret_key 字段承载；构造零网络）。
+  #[cfg(feature = "cos")]
+  #[test]
+  fn cos_operator_constructs_with_dummy_credentials() {
+    let mut c = StorageConfig::new("cos");
+    c.endpoint = Some("https://cos.ap-guangzhou.myqcloud.com".to_owned());
+    c.bucket = Some("test-bucket-1250000000".to_owned());
+    c.access_key = Some("sid".to_owned());
+    c.secret_key = Some("skey".to_owned());
+    let op = build_operator(&c).expect("cos operator with static credentials");
+    assert!(
+      op.info().capability().presign || op.info().capability().presign_read,
+      "cos must report native presign capability"
+    );
   }
 
   #[cfg(feature = "obs")]
