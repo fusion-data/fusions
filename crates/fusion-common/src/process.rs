@@ -18,7 +18,9 @@ pub fn send_sigterm_to_self() {
 
   unsafe {
     let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-    if handle != 0 {
+    // windows-sys HANDLE = *mut c_void：与整型 0 比较在 win32 不编译（Unix 侧
+    // usize 才可）——is_null() 双平台指针判空惯用形。
+    if !handle.is_null() {
       TerminateProcess(handle, 1);
     }
   }
