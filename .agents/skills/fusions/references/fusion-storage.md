@@ -24,9 +24,15 @@ use fusion_storage::{build_operator, StorageConfig};
 | `oss` | 阿里云 OSS |
 | `s3` | AWS S3 兼容 |
 | `obs` | 华为云 OBS |
+| `cos` | 腾讯云 COS（0.3.3 起） |
 
 未启用的后端在 `build_operator` 返回指向 feature 的错误（fail-closed，不是
 panic）。云后端一律显式启用；`fs` 收进 default 使最小接入与单测可用。
+
+`cos` 字段映射（`StorageConfig` 结构零变更——通用 AK/SK 字段按腾讯语义映射）：
+`access_key` → COS `secret_id`、`secret_key` → COS `secret_key`；上游无
+`presign_endpoint` 位（CDN 场景由腾讯云自身配置承载）。COS 有 native presign
+能力（云后端 native presign 分流直接适用）。
 
 ## Operator 工厂
 
@@ -86,7 +92,7 @@ fs HMAC 行为细节：
 
 ## Code locations
 
-- `crates/fusion-storage/src/operator.rs` — `build_operator`（四后端分支）
+- `crates/fusion-storage/src/operator.rs` — `build_operator`（五后端分支：fs/oss/s3/obs/cos）
 - `crates/fusion-storage/src/presign.rs` — native presign / fs HMAC 分流、`FsPresignRoutes`
 - `crates/fusion-storage/src/hmac.rs` — `sign_read` / `sign_upload` / `verify_hmac` / `verify_upload_hmac`
 - `crates/fusion-storage/src/config.rs` — `StorageConfig`

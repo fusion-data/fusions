@@ -31,7 +31,7 @@ fusions = { version = "0.3", features = ["api", "oauth"] }
 | `oauth`     | JWT + OAuth2               | security + fusion-security/with-oauth  |
 | `ai`        | LLM providers + graph_flow | fusion-ai                              |
 | `rpc`       | ConnectRPC                 | fusion-rpc, connectrpc                 |
-| `weixin`    | 微信登录编排               | fusion-weixin                          |
+| `weixin`    | 微信登录编排 + wxpay 支付原语 | fusion-weixin                          |
 | `ulid`      | ULID 支持                  | ulid, utoipa/ulid                      |
 
 ### 可选功能

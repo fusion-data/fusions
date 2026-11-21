@@ -10,8 +10,11 @@ description: >
   (`AuthLayer` JWE or opaque-token `AuthTokenResolver` mode,
   `TrustedSubject`, self-healing east-west transport),
   JWT/OAuth/ACS3/captcha, MQ plugins, WeChat login orchestration (three
-  credential surfaces, anchoring policy, xpay/push), object storage
-  (opendal operator + presigned URLs), durable workflow, AI
+  credential surfaces, anchoring policy, xpay/push, WeRun step decrypt),
+  WeChat Pay APIv3 service-provider primitives (`wxpay`: RSA-SHA256
+  sign/verify, OAEP/AES-GCM crypt, bills, partner typed APIs, main/
+  backup domain failover), object storage (opendal operator + presigned
+  URLs, fs/oss/s3/obs/cos), durable workflow, AI
   openai_compatible wire (Chat/Responses factory split)/graph_flow/STT/
   TTS/voiceprint/usage-batch metering, and RLS/session-var
   transactions. Do not use for frontend code.
@@ -43,7 +46,7 @@ semantics out of fusion crates.
 | Security   | `fusions::security::*`  | `SecurityError`, `pwd::{generate_pwd, verify_pwd, is_strong_password}`, `jwt::token::make_token`, `oauth::OAuthClient`, `captcha::CaptchaStore`, `wechat::WechatAuthClient` (feature `with-wechat`) |
 | AI         | `fusions::ai::*`        | `providers::openai_compatible::*` (`completion_model`=Chat / `responses_model`=Responses), `graph_flow::*`, `llm::MeteredLlmProvider`, `llm::usage_batch::spawn_usage_batch_writer`, `speech_to_text::SpeechToText`, `providers::{dashscope, minimax, volcengine}` (STT/TTS/声纹), `AiError` |
 | MQ         | `fusion_mq::*`          | `MessageQueuePlugin`, `EventProducerHandle`, `EventConsumerHandle`, `PublishEvent`, `RetryDecision` |
-| Weixin     | `fusions::weixin::*` (feature `weixin`) | `WeixinLoginClient`, `WeixinCredentials`, `WeixinChannel`, `WeixinToken` / `MpToken` / `MpSigningSession`, `xpay::*`, `push::*` |
+| Weixin     | `fusions::weixin::*` (feature `weixin`) | `WeixinLoginClient`, `WeixinCredentials`, `WeixinChannel`, `WeixinToken` / `MpToken` / `MpSigningSession`, `xpay::*` (`StableTokenManager` / `XpayClient`), `push::*`, `werun::*`, `wxpay::*` (`WxpayClient` / `WxpayConfig` / `WxpayError`) |
 | Storage    | `fusion_storage::*`     | `build_operator`, `StorageConfig`, `generate_signed_download_url` / `generate_signed_upload_url`, `FsPresignRoutes`, `sign_read` / `sign_upload` / `verify_hmac` / `verify_upload_hmac` |
 | Workflow   | `hetuflow::*`           | `prelude`（`WorkflowService` / `PgWorkflowStore` / `decide_advance` / `validate_definition` / outbox·timer workers） |
 
@@ -208,11 +211,22 @@ Read these once; they trip people up because they diverge from default Rust / Ax
   storage). Captcha challenges are one-shot (`verify` deletes on hit or
   miss); `RateLimiter` rejects with 429 + `Retry-After`.
 - **fusion-weixin `session_key` never persists or logs.** Dropped at the
-  `fusion-security::wechat` primitive layer; the only escape is the
-  explicit `exchange_mp_with_session_key` → `MpSigningSession` primitive
-  (xpay dual-signing) — `SessionKey` is `ZeroizeOnDrop` with redacted
-  Debug, and copies out of `expose_for_signing()` are the caller's
-  discipline.
+  `fusion-security::wechat` primitive layer; the two explicit escapes are
+  `exchange_mp_with_session_key` → `MpSigningSession` (xpay dual-signing)
+  and `werun::decrypt_werun_snapshot` (step snapshot — decrypt-and-discard;
+  output is exactly two display values and steps MUST NOT drive
+  ranking / completion judgement) — `SessionKey` is `ZeroizeOnDrop` with
+  redacted Debug, and copies out of `expose_for_signing()` are the
+  caller's discipline.
+- **wxpay: response verification is fail-closed; OAEP is SHA-1 by
+  official decree.** API responses are verified like callbacks (same
+  `Wechatpay-*` header family) — wrong signature / unknown serial →
+  reject un-parsed (exempt: bill downloads, integrity via SHA1 digest;
+  204 no-body). Sensitive fields are RSAES-OAEP **SHA-1 + MGF1-SHA-1**
+  (official Java SDK interop — never switch to SHA-256). Transport
+  failures retry once on backup domain `api2.mch.weixin.qq.com`; HTTP
+  responses — incl. 4xx rejections — never fail over. Details:
+  [fusion-weixin reference](references/fusion-weixin.md).
 - **`llm::usage_batch` is best-effort, not billing-grade.** Drops are
   counted in `UsageMetrics`, but a killed process loses the queue.
   Shutdown = drop all `AiUsageSink` clones, then await the writer
@@ -440,9 +454,10 @@ Individual: `web`, `db`, `db-sqlite`, `security`, `ai`, `rpc`, `weixin`,
 
 Standalone workspace crates (not in the aggregate feature matrix):
 `fusion-mq` (`with-postgres`); `fusion-storage` (default `fs`; backends
-`fs`/`oss`/`s3`/`obs` map to opendal `services-*`, an unselected backend
-errors in `build_operator`); `hetuflow` (default `runtime`; layers
-`core` → `runtime` → `sqlx` → `service`).
+`fs`/`oss`/`s3`/`obs`/`cos` map to opendal `services-*` — for `cos`
+(Tencent), `access_key`/`secret_key` map to `secret_id`/`secret_key`;
+an unselected backend errors in `build_operator`); `hetuflow` (default
+`runtime`; layers `core` → `runtime` → `sqlx` → `service`).
 
 ## Error handling
 
@@ -499,7 +514,7 @@ touching that module — they are detailed and would crowd context.
 | ConnectRPC mount, `AuthLayer` (JWE / `AuthTokenResolver` opaque mode), `ContextValidationLayer` config, `TrustedSubject` non-user principals, ConnectError mapping, east-west client transport (`build_connect_transport` + self-heal) | [fusion-rpc](references/fusion-rpc.md) |
 | JWT token make/decrypt, password hashing, OAuth2 / Aliyun ACS3, `captcha`, `wechat` 原语 | [fusion-security](references/fusion-security.md)                      |
 | MQ producer/consumer plugin, `fusion.mq` config, zombie reaping | [fusion-mq](references/fusion-mq.md)                                  |
-| WeChat 登录编排（三凭据面 / 锚定策略 / session_key 纪律）、xpay 虚拟支付、push 回调验签解析 | [fusion-weixin](references/fusion-weixin.md)                        |
+| WeChat 登录编排（三凭据面 / 锚定策略 / session_key 纪律）、xpay 虚拟支付、push 回调验签解析、werun 步数解密、wxpay 微信支付 APIv3 服务商原语（签名 / 验签 fail-closed / 加解密 / 账单 / 主备域名） | [fusion-weixin](references/fusion-weixin.md) |
 | 对象存储 Operator 工厂、预签名 URL（云 native / fs HMAC）、后端 feature 映射 | [fusion-storage](references/fusion-storage.md)                    |
 | Durable workflow：定义校验 / 推进决策 / `WorkflowService` / outbox·timer workers | [hetuflow](references/hetuflow.md)                                  |
 | `ModelManager<C>` / `ModelContext`, `DbxPostgres` + sqlx repo shape, transactions, `SqlError` | [fusion-sql](references/fusion-sql.md)      |

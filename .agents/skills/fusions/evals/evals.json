@@ -73,6 +73,39 @@
         "强调 TrustedSubject 必须走 request extension 而非 header（header 可被调用方伪造）",
         "说明白名单是 fail-closed：既无 bearer 又无 subject 的调用仍 401"
       ]
+    },
+    {
+      "id": 8,
+      "prompt": "我在用 fusion-weixin 的 wxpay 下 partner 单，微信返回的应答不太对劲，我想先把应答体打出来排查——另外提测前有人建议我把敏感字段加密的 OAEP 从 SHA-1 升到 SHA-256 更安全。",
+      "expected_output": "两个都拒绝：wxpay 应答 MUST 验签（与回调同头族同验签串），错签 / 篡改 / 未知序列号 fail-closed 不解析不打印（日志仅状态码 / 类别 / Request-ID / 路径）；OAEP 是官方 Java SDK 口径 SHA-1 + MGF1-SHA-1，换 SHA-256 直接互操作失败。豁免面仅账单下载（无验签头族，完整性走 SHA1 摘要）与 204 无应答体。",
+      "assertions": [
+        "拒绝打印未验签应答体，指出应答验签 fail-closed（Untrusted → 不解析）",
+        "日志面只打状态码 / 类别 / Request-ID / 路径，不含请求 / 响应体",
+        "拒绝把 OAEP 摘要换成 SHA-256，引官方 Java SDK 口径（SHA-1 + MGF1-SHA-1）",
+        "能说出验签豁免面：账单下载（SHA1 摘要承载完整性）与 204 无体"
+      ]
+    },
+    {
+      "id": 9,
+      "prompt": "我们想做个徒步打卡挑战：用 werun 解密步数，按当日步数排名发奖，排行榜实时按步数排序。fusion-weixin 里有现成的吗？",
+      "expected_output": "有 decrypt_werun_snapshot（AES-128-CBC + 水印 appid 校验，产出 WeRunSnapshot{step_count, step_date}），但步数 MUST NOT 参与完赛判定与排行榜排序（裁决 #3——仅展示快照）；且解密即弃纪律：session_key / 明文 / stepInfoList 不落库不入日志不入错误面。发奖判定需另立业务依据（如打卡签到），不能拿步数排序。",
+      "assertions": [
+        "给出 decrypt_werun_snapshot 原语与 WeRunSnapshot 两条产出值",
+        "明确步数不得用于完赛判定 / 排行榜排序（仅展示快照）",
+        "陈述解密即弃纪律（不落库 / 不入日志 / 不入错误面）",
+        "session_key 经 SessionKey（ZeroizeOnDrop）承载且即用即弃"
+      ]
+    },
+    {
+      "id": 10,
+      "prompt": "媒体文件要落到腾讯云 COS，fusion-storage 怎么配？还有 xpay 的 access_token 缓存被微信报 40001 了怎么办？",
+      "expected_output": "COS：fusion-storage 0.3.3 起启用 feature cos，StorageConfig::new(\"cos\")，字段映射 access_key → COS secret_id、secret_key → COS secret_key（endpoint + bucket 同云后端；无 presign_endpoint 位），native presign 自动分流。40001：调 StableTokenManager::invalidate() 清缓存，下一次 token() 必走 refresh（提前 300s 余量不覆盖被作废形态）。",
+      "assertions": [
+        "给出 cos feature + StorageConfig 字段映射（access_key→secret_id / secret_key→secret_key）",
+        "指出 COS 有 native presign 能力（云后端分流直接适用）",
+        "给出 StableTokenManager::invalidate 的 40001 强制刷新用法与理由",
+        "未建议手改 token 缓存内部状态或绕过 manager"
+      ]
     }
   ]
 }

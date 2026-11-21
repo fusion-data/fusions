@@ -107,6 +107,9 @@ ApplicationBuilder::new()
 
 ```rust
 // 获取 shutdown receiver（返回 Option：shutdown pair 已被取走时为 None）
+// 平台形态：Unix 监听 SIGTERM/SIGINT；Windows 走 tokio::signal::ctrl_c
+//（tokio::signal::unix 在 win32 整体 cfg 关闭——ctrl-c 是等价优雅关闭通道，
+// console ctrl-break/close 由缺省处理兜底；2026-11-20 起 win32 原生编译）
 let shutdown_rx = app.shutdown_recv().await.expect("shutdown pair already taken");
 
 // 在服务器中使用（serve() 阻塞跑服务循环直到关机；旧名 build() 已 deprecated）
