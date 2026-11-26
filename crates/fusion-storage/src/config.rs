@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 /// 按后端取用：
 /// - `fs`：`root` 必填——本 crate 不设默认 root，由消费方在配置装配期注入；
 /// - `oss`：`endpoint` + `bucket` + AK/SK；`root` 为可选前缀（缺省 `/`）；
+///   V4 签名 `region` 缺省从标准 endpoint 推导，自定义 endpoint 时必填；
 ///   `presign_endpoint` 用于 CDN/反代场景（缺省 = `endpoint`）；
 /// - `s3`：`region`（或自定义 `endpoint`）+ `bucket` + AK/SK；
 /// - `obs`：`endpoint` + `bucket` + AK/SK；
@@ -30,7 +31,7 @@ pub struct StorageConfig {
   /// bucket 名。
   #[serde(default)]
   pub bucket: Option<String>,
-  /// s3 region（s3 分支用）。
+  /// 地域（s3 使用；oss V4 签名必填，标准 oss endpoint 可自动推导）。
   #[serde(default)]
   pub region: Option<String>,
   /// 对外暴露的预签名 endpoint（oss `presign_endpoint`，CDN/反代场景；缺省 = endpoint）。

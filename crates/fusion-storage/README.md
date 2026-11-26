@@ -11,7 +11,7 @@ presign 边界、错误分级）见 [docs/designs/storage.md](../../docs/designs
 | feature | opendal feature | 后端 | 说明 |
 | --- | --- | --- | --- |
 | `fs`（default） | `services-fs` | 本地文件系统 | 无云厂商依赖，最小接入与单测可用 |
-| `oss` | `services-oss` | 阿里云 OSS | `presign_endpoint` 支持 CDN/反代 |
+| `oss` | `services-oss` | 阿里云 OSS | V4 签名；`region` 缺省从标准 endpoint 推导；`presign_endpoint` 支持 CDN/反代 |
 | `s3` | `services-s3` | S3 兼容（含 MinIO，自定义 `endpoint`） | |
 | `obs` | `services-obs` | 华为云 OBS | |
 

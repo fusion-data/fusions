@@ -13,6 +13,8 @@
 mod config;
 mod hmac;
 mod operator;
+#[cfg(feature = "oss")]
+mod oss_v4;
 mod presign;
 
 pub use config::StorageConfig;

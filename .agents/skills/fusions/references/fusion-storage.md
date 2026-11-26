@@ -29,6 +29,10 @@ use fusion_storage::{build_operator, StorageConfig};
 未启用的后端在 `build_operator` 返回指向 feature 的错误（fail-closed，不是
 panic）。云后端一律显式启用；`fs` 收进 default 使最小接入与单测可用。
 
+OSS 固定使用 V4 签名（opendal 0.59 适配层覆盖 HTTP 与 native presign）；`region`
+显式配置优先，缺省从标准 OSS endpoint 推导，自定义 endpoint 必须显式配置。
+reqsign 生成的空 `AdditionalHeaders=` 必须省略（OSS x-oss-ec `0002-00000209`）。
+
 `cos` 字段映射（`StorageConfig` 结构零变更——通用 AK/SK 字段按腾讯语义映射）：
 `access_key` → COS `secret_id`、`secret_key` → COS `secret_key`；上游无
 `presign_endpoint` 位（CDN 场景由腾讯云自身配置承载）。COS 有 native presign

@@ -65,16 +65,31 @@ fn build_fs(_config: &StorageConfig) -> Result<Operator, String> {
 
 #[cfg(feature = "oss")]
 fn build_oss(config: &StorageConfig) -> Result<Operator, String> {
+  let endpoint = config.endpoint.as_deref().unwrap_or("");
+  let region = config
+    .region
+    .as_deref()
+    .map(str::trim)
+    .filter(|v| !v.is_empty())
+    .or_else(|| crate::oss_v4::region_from_endpoint(endpoint))
+    .ok_or_else(|| {
+      "OSS V4 signing requires 'region' when it cannot be inferred from a standard OSS endpoint".to_owned()
+    })?;
+  let bucket = config.bucket.as_deref().unwrap_or("");
+  let access_key = config.access_key.as_deref().unwrap_or("");
+  let secret_key = config.secret_key.as_deref().unwrap_or("");
   let mut builder = opendal::services::Oss::default()
     .root(config.root.as_deref().unwrap_or("/"))
-    .bucket(config.bucket.as_deref().unwrap_or(""))
-    .endpoint(config.endpoint.as_deref().unwrap_or(""))
-    .access_key_id(config.access_key.as_deref().unwrap_or(""))
-    .access_key_secret(config.secret_key.as_deref().unwrap_or(""));
+    .bucket(bucket)
+    .endpoint(endpoint)
+    .access_key_id(access_key)
+    .access_key_secret(secret_key)
+    .skip_signature();
   if let Some(pe) = config.presign_endpoint.as_deref() {
     builder = builder.presign_endpoint(pe);
   }
-  Operator::new(builder).map_err(|e| format!("Failed to create OSS operator: {e}"))
+  let op = Operator::new(builder).map_err(|e| format!("Failed to create OSS operator: {e}"))?;
+  Ok(op.layer(crate::oss_v4::OssV4Layer::new(bucket, region, access_key, secret_key)))
 }
 
 #[cfg(not(feature = "oss"))]
@@ -254,6 +269,21 @@ mod tests {
     c.secret_key = Some("sk".to_owned());
     c.presign_endpoint = Some("https://cdn.example.com".to_owned());
     build_operator(&c).expect("oss operator with presign_endpoint builds");
+  }
+
+  #[cfg(feature = "oss")]
+  #[test]
+  fn oss_custom_endpoint_requires_v4_region() {
+    let mut c = StorageConfig::new("oss");
+    c.endpoint = Some("https://oss.example.com".to_owned());
+    c.bucket = Some("test-bucket".to_owned());
+    c.access_key = Some("ak".to_owned());
+    c.secret_key = Some("sk".to_owned());
+    let err = build_operator(&c).unwrap_err();
+    assert!(err.contains("requires 'region'"), "error must identify the missing V4 region: {err}");
+
+    c.region = Some("cn-hangzhou".to_owned());
+    build_operator(&c).expect("explicit V4 region supports a custom endpoint");
   }
 
   #[cfg(feature = "s3")]

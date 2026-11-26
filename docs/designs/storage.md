@@ -25,15 +25,24 @@
   `root` 缺省 `/`（对象存储自然命名空间根）。
 - `StorageConfig` 为后端超集平铺（全 Option 除 `backend`），无 `Default`（backend 与
   root 均无隐式值）；携密 Debug 脱敏（framework-conventions §2）。
+- OSS 固定使用 V4 签名（`OSS4-HMAC-SHA256`）：opendal 0.59 的 OSS builder 仍默认 V1，
+  故后端关闭原生签名并在 crate 内以 reqsign V4 层覆盖 HTTP 请求与 native presign。
+  `region` 显式配置优先，缺省从标准 `oss-<region>[-internal].aliyuncs.com` endpoint
+  推导；自定义 endpoint 无法推导时构造 fail-closed，必须显式配置 `region`。reqsign
+  生成的空 `AdditionalHeaders=` 会在本层省略（OSS 拒绝空可选字段，x-oss-ec
+  `0002-00000209`），非空附加头保持原签名不变。
 
 ## 3. presign 边界与 capability gate
 
 - **分流**：读 = `cap.presign || cap.presign_read` 走 native `presign_read_with`，否则
   fs HMAC 路由 URL；写 = `cap.presign_write` 走 native `presign_write_with`，否则
   fs HMAC 路由 URL。gate 让 fs→云后端切换零代码改动。
-- **测试锚只锚分流行为**（fs → HMAC 路由 / 云 → native 的路径选择）；云厂商 native
-  presign 的签名正确性是 opendal/reqsign 上游测试责任，本仓不复刻 regression。
-  opendal bump 时按其 changelog 复审 capability 面与 presign 行为。
+- **测试锚只锚分流行为与 OSS V4 接线**（fs → HMAC 路由 / 云 → native 的路径选择；
+  OSS HTTP 请求头与 presign query 必须出现 `OSS4-HMAC-SHA256` 及地域 scope，空
+  `AdditionalHeaders=` 必须省略）；签名
+  算法正确性由 reqsign 上游金样测试负责，本仓不复刻。opendal bump 时按其 changelog
+  复审 capability 面、presign 行为及 OSS 原生 V4 支持；上游 builder 原生支持后应
+  移除本地 V4 适配层并切回 builder 配置。
 - **wire 契约锁定**：HMAC 消息格式（读 `{creator_id}:{key}:{expires}`、上传
   `PUT:{creator_id}:{key}:{expires}`）与 fs URL 形态（token/expires/creator_id query
   序列）是签发↔验签跨版本互认契约，MUST NOT 变更；金样测试锚在
