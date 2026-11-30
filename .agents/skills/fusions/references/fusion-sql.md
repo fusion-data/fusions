@@ -7,7 +7,10 @@ SQL 层：`ModelManager<C>` 类型化上下文、`Dbx` 连接/事务封装、`Sq
 
 框架对客户端 `ORDER BY` 不做任何校验 —— 凡是把客户端字符串拼进 `ORDER BY` 的
 地方，应用 MUST 自己维护列白名单（sqlx 不能 `bind` 标识符），否则就是 ORDER BY
-注入 / schema 探测面。
+注入 / schema 探测面。**sqlx 0.9 附加契约**：拼出来的动态 SQL 字符串不能直接喂
+`sqlx::query(...)`（0.9 起 `Query` 为 `'static`，`SqlSafeStr` 只对 `&'static str`
+与 `AssertSqlSafe` 实现）—— 必须
+`sqlx::query(AssertSqlSafe(sql.as_str()))` 显式放行；静态字面量不受影响。
 
 `fusions::sql`（aggregate 的 `db` feature）是这一层的入口，指向 `fusion-sql`。
 
@@ -22,7 +25,8 @@ fusion-sql       (运行时: ModelManager<C>, ModelContext, Dbx, DbxPostgres, Db
 
 ```rust
 use fusion_sql::{DbConfig, ModelContext, ModelManager, DefaultModelManager, SqlError};
-use fusion_sql::store::{Dbx, DbxPostgres, DbxSqlite, DbxError, create_dbx};  // store 只导出这几个
+use fusion_sql::store::{Dbx, DbxPostgres, DbxSqlite, DbxError, create_dbx};
+// store 还导出：Db（= sqlx PgPool 别名）、new_pg_pool_from_config / new_sqlite_pool_from_config
 use fusion_sql::id::Id;
 use fusion_sql::common::{now_offset, UriString};
 
@@ -75,9 +79,11 @@ pub type AppModelManager = ModelManager<AppContext>;
 | 方法                       | 说明                                                    |
 | -------------------------- | ------------------------------------------------------- |
 | `new(&DbConfig, app_name)` | 建池                                                    |
+| `new_with_dbx(dbx)`        | 用现成 `Dbx` 装配（复用连接面）                        |
 | `with_ctx(ctx)`            | 附加 context，**并把 `db_session_vars()` 挂到 dbx 上**   |
 | `dbx()`                    | `&Dbx` —— 数据访问入口                                  |
 | `ctx_ref()`                | `Result<&C>`，未 `with_ctx` 时 `SqlError::CtxMissing`    |
+| `ctx_opt_ref()`            | `Option<&C>`（非 fail 形态）                            |
 | `txn_cloned()`             | 强制开新事务克隆                                        |
 | `get_txn_clone()`          | 已在事务内则克隆自身，否则新事务                        |
 | `transaction(f)` / `read_transaction(f)` | 闭包式事务（见下）                        |
@@ -120,7 +126,12 @@ pub async fn rename(dbx: &DbxPostgres, id: i64, name: &str) -> Result<u64, SqlEr
 | `fetch_one` / `fetch_optional` / `fetch_all`（收 `query_as`） | `O` / `Option<O>` / `Vec<O>`             |
 | `fetch_one_scalar` / `fetch_optional_scalar` / `fetch_all_scalar`（收 `query_scalar`） | 标量        |
 | `execute`（收 `query`）                                 | `u64` 行数                                    |
+| `begin_txn` / `begin_txn_read_only` / `commit_txn` / `rollback_txn` / `is_txn` | 手动事务族（`txn=false` 时 begin/commit 报错） |
+| `with_session_vars(vars)`                               | 克隆并挂 session vars（`with_ctx` 内部即走它） |
 | `db()`                                                  | `&PgPool` —— **绕过事务与 session vars**，仅限迁移 / 建库等无租户语境 |
+
+`Dbx` 枚举自带 `use_postgres()` / `use_sqlite()` / `begin_txn_read_only()`
+（sqlite 侧退化为普通事务）。
 
 审计列（`created_by` / `updated_at` …）在 v0.3 没有框架自动填充：SQL 里显式写，
 值取自 `mm.ctx_ref()?.audit_user_id()` / `req_time()`。
@@ -130,7 +141,13 @@ pub async fn rename(dbx: &DbxPostgres, id: i64, name: &str) -> Result<u64, SqlEr
 `SET LOCAL` 是事务作用域的。只要 `db_session_vars()` 非空（RLS），**读和写都必须在事务里** ——
 裸 `dbx.fetch_*` 从池里临时借连接、没有 session vars，FORCE RLS 表按 fallback policy
 返回空集，未启用 RLS 的表则跨租户泄漏。`DbxPostgres` 内建
-`assert_no_orphan_session_vars()` 在非事务路径上带着 session vars 时会告警。
+`assert_no_orphan_session_vars()`（`debug_assert!`——dev / test 直接 panic，
+release 编译为空操作）在非事务路径上带着 session vars 时暴露装配缺陷。
+
+**并发纪律**：事务态的 `DbxPostgres` / `ModelManager` 不可跨 tokio task 并发使用——
+`txn_holder` 的深度计数与 RLS GUC 假设串行执行，clone 进并发 task 会计数错乱、
+SQL 交错、GUC 失效（debug 构建有 owner-task 断言）。每个并发分支各自走独立的
+读 / 写事务 helper。
 
 ```rust
 // 闭包式（推荐）：自动 commit / rollback，嵌套自动降为 SAVEPOINT
@@ -153,7 +170,7 @@ dbx.commit_txn().await?;
 
 > ⚠️ `ModelManager::transaction` / `read_transaction` **只做 `BEGIN; …; COMMIT;`，
 > 不注入 session vars**。RLS 应用必须用叠加了 `set_config(...)` 的应用层 helper
-> （本仓即 `hetu_core::db::with_read_txn` / `with_write_txn` / `with_*_txn_pg`），
+> （消费方应用的 `<app>::db::with_read_txn` / `with_write_txn` 一族），
 > 直接用框架方法跑 RLS 表 = 跨租户读放大。
 
 嵌套 `read_transaction` 不会把外层写事务降级为只读（SAVEPOINT 继承外层读写模式）。

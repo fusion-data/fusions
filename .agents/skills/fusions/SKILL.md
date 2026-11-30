@@ -2,31 +2,34 @@
 name: fusions
 description: >
   Use this skill when working on Rust backend code or docs for the Fusion
-  stack (v0.3): `fusions`, `fusion-common`, `fusion-core`, `fusion-db`,
-  `fusion-web`, `fusion-rpc`, `fusion-security`, `fusion-ai`, standalone
-  `fusion-sql`, `fusion-mq`, `fusion-weixin`, `fusion-storage`, `hetuflow`.
-  Covers DI + typed `ModelManager` over sqlx via `DbxPostgres`, Axum
+  stack (v0.3): aggregate `fusions` re-exporting `fusion-common`,
+  `fusion-core` (+ `fusion-core-macros`), `fusion-db`, `fusion-sql`
+  (+ `fusion-sql-core`), `fusion-web`, `fusion-rpc`, `fusion-security`,
+  `fusion-ai`, `fusion-weixin`, `fusion-mail`; standalone `fusion-mq`,
+  `fusion-storage`, `hetuflow` (core/runtime/sqlx/service). Covers DI +
+  typed `ModelManager` over sqlx via `DbxPostgres`, Axum
   (`WebError`/`WebServerBuilder`, per-IP `RateLimiter`), ConnectRPC
   (`AuthLayer` JWE or opaque-token `AuthTokenResolver` mode,
   `TrustedSubject`, self-healing east-west transport),
-  JWT/OAuth/ACS3/captcha, MQ plugins, WeChat login orchestration (three
-  credential surfaces, anchoring policy, xpay/push, WeRun step decrypt),
-  WeChat Pay APIv3 service-provider primitives (`wxpay`: RSA-SHA256
-  sign/verify, OAEP/AES-GCM crypt, bills, partner typed APIs, main/
-  backup domain failover), object storage (opendal operator + presigned
-  URLs, fs/oss/s3/obs/cos), durable workflow, AI
-  openai_compatible wire (Chat/Responses factory split)/graph_flow/STT/
-  TTS/voiceprint/usage-batch metering, and RLS/session-var
-  transactions. Do not use for frontend code.
+  JWT/OAuth/ACS3/captcha, mail (SMTP rustls/file/recording transports,
+  DKIM), MQ plugins, WeChat login orchestration (three credential
+  surfaces, anchoring policy, xpay/push, WeRun step decrypt), WeChat Pay
+  APIv3 service-provider primitives (`wxpay`: RSA-SHA256 sign/verify,
+  OAEP/AES-GCM crypt, bills, partner typed APIs, main/backup domain
+  failover), object storage (opendal operator + presigned URLs,
+  fs/oss/s3/obs/cos), durable workflow, AI openai_compatible wire
+  (Chat/Responses factory split)/graph_flow/STT/TTS/voiceprint/video
+  generation/usage-batch metering, and RLS/session-var transactions. Do
+  not use for frontend code.
 ---
 
 # fusions Framework (v0.3)
 
 `fusions` is an **application-agnostic** Rust framework: `Application` + DI
 (`Component`, `Plugin`), typed `ModelManager<C>` over `fusion-sql`, Axum via
-`fusion-web`, ConnectRPC via `fusion-rpc`, JWT via `fusion-security`, plus
-standalone MQ / WeChat login / object storage / durable workflow crates
-(`fusion-mq` / `fusion-weixin` / `fusion-storage` / `hetuflow`). It knows
+`fusion-web`, ConnectRPC via `fusion-rpc`, JWT via `fusion-security`, mail
+via `fusion-mail`, WeChat login via `fusion-weixin` (both aggregate-gated),
+plus standalone `fusion-mq` / `fusion-storage` / `hetuflow`. It knows
 nothing about tenants, scopes, claims, or RLS policies — those come from the
 **application crate** via an `AppContext: ModelContext` impl and config
 structs (`AuthConfig`, `ContextValidationConfig`, `MqConfig`); keep business
@@ -40,23 +43,27 @@ semantics out of fusion crates.
 | Common     | `fusions::common::*`    | `Ctx`, `CtxPayload`, `Error`, `OffsetDateTime`              |
 | Core       | `fusions::core::*`      | `Application`, `Plugin`, `Component`, `CoreError`           |
 | DB         | `fusions::db::*`        | `TypedDbPlugin`, `DbPlugin`, `DefaultModelManager`          |
-| Web        | `fusions::web::*`       | `Router`, `WebError`, `WebResult`, `WebServerBuilder`       |
-| RPC        | `fusions::rpc::*`       | `AuthLayer`, `ContextValidationLayer`, `TrustedSubject`, `mount_rpc_services`, `build_connect_transport`, `ConnectTransport` |
+| Web        | `fusions::web::*`       | `Router`, `WebError`, `WebResult`, `server::WebServerBuilder` |
+| Web utils  | `fusions::web_utils`    | `extract_model_manager` (Axum `Parts` → scoped `ModelManager`, default-`Ctx` path) |
+| RPC        | `fusions::rpc::*`       | `AuthLayer`, `ContextValidationLayer`, `TrustedSubject`, `server::mount_rpc_services`, `build_connect_transport`, `ConnectTransport` |
 | SQL        | `fusions::sql::*`       | `ModelManager<C>`, `ModelContext`, `store::DbxPostgres`, `id::Id`, `DbConfig`, `SqlError` |
 | Security   | `fusions::security::*`  | `SecurityError`, `pwd::{generate_pwd, verify_pwd, is_strong_password}`, `jwt::token::make_token`, `oauth::OAuthClient`, `captcha::CaptchaStore`, `wechat::WechatAuthClient` (feature `with-wechat`) |
-| AI         | `fusions::ai::*`        | `providers::openai_compatible::*` (`completion_model`=Chat / `responses_model`=Responses), `graph_flow::*`, `llm::MeteredLlmProvider`, `llm::usage_batch::spawn_usage_batch_writer`, `speech_to_text::SpeechToText`, `providers::{dashscope, minimax, volcengine}` (STT/TTS/声纹), `AiError` |
+| AI         | `fusions::ai::*`        | `providers::openai_compatible::*` (`completion_model`=Chat / `responses_model`=Responses), `graph_flow::*`, `llm::MeteredLlmProvider`, `llm::usage_batch::spawn_usage_batch_writer`, `speech_to_text::SpeechToText`, `video_generation::*` (`VideoGenerationProvider` / `ProviderRouter`; providers gitee/openai/siliconflow), `providers::{dashscope, minimax, volcengine}` (STT/TTS/声纹), `AiError` |
 | MQ         | `fusion_mq::*`          | `MessageQueuePlugin`, `EventProducerHandle`, `EventConsumerHandle`, `PublishEvent`, `RetryDecision` |
 | Weixin     | `fusions::weixin::*` (feature `weixin`) | `WeixinLoginClient`, `WeixinCredentials`, `WeixinChannel`, `WeixinToken` / `MpToken` / `MpSigningSession`, `xpay::*` (`StableTokenManager` / `XpayClient`), `push::*`, `werun::*`, `wxpay::*` (`WxpayClient` / `WxpayConfig` / `WxpayError`) |
+| Mail       | `fusions::mail::*` (feature `mail`) | `MailSender` / `AsyncMailSender`, `build_smtp_sender` / `build_async_smtp_sender`, `SmtpConfig` / `TlsMode`, `FileSender` / `StubSender` / `RecordingSender`, `MailError` |
 | Storage    | `fusion_storage::*`     | `build_operator`, `StorageConfig`, `generate_signed_download_url` / `generate_signed_upload_url`, `FsPresignRoutes`, `sign_read` / `sign_upload` / `verify_hmac` / `verify_upload_hmac` |
 | Workflow   | `hetuflow::*`           | `prelude`（`WorkflowService` / `PgWorkflowStore` / `decide_advance` / `validate_definition` / outbox·timer workers） |
 
 > The aggregate `fusions` re-exports each sub-crate behind a feature gate
-> (`weixin` included); **`fusion-mq`, `fusion-storage`, `hetuflow*` are
-> standalone** — no re-export, no `fusions::error` conversion (exception:
-> `WeixinError` has an aggregate `From` under `weixin`), so map their errors
-> at the application boundary. Import aggregate modules as `fusions::xxx::*`;
-> MQ / storage / workflow as `fusion_mq::*` / `fusion_storage::*` /
-> `hetuflow::*`; new `From` impls go in `fusions::error`, feature-gated.
+> (`weixin` and `mail` included); **`fusion-mq`, `fusion-storage`,
+> `hetuflow*` are standalone** — no re-export, no `fusions::error`
+> conversion, so map their errors at the application boundary. The one
+> aggregate `From` for a gated module is `WeixinError` (under `weixin`);
+> `MailError` is re-exported but has **no** `From` — map it app-side too.
+> Import aggregate modules as `fusions::xxx::*`; MQ / storage / workflow as
+> `fusion_mq::*` / `fusion_storage::*` / `hetuflow::*`; new `From` impls go
+> in `fusions::error`, feature-gated.
 
 ## Decision tree (read first)
 
@@ -112,26 +119,24 @@ Read these once; they trip people up because they diverge from default Rust / Ax
   `mm.transaction(|mm| async move { ... })`. Caveat: the closure forms are
   a bare `BEGIN; …; COMMIT;` (no `set_config(...)`) — an RLS application
   MUST go through its own helper that layers the session vars on top
-  (here: `hetu_core::db::with_read_txn` / `with_write_txn`).
+  (e.g. the consuming app's `db::with_read_txn` / `with_write_txn`).
 - **Never hold a transaction while acquiring a second pool connection.**
-  The recurring trap: one handler needs **two different RLS contexts**
-  (cross-domain reads under a permissive `login` context, then a write
-  under the caller's `participant` context) and opens the second tx
-  inside the first — at pool max, concurrent such requests each hold one
-  connection while waiting for another → convoy self-deadlock (all time
-  out; `idle in transaction` × pool max). Equally forbidden when the
-  second acquire hides inside **a helper that self-opens a short tx**
-  (audit record, tenant lookup, notify push); `tokio::spawn`-ed side
-  tasks are the only exemption (they don't block the parent — no cycle).
-  Two correct shapes, pick by context equivalence: (a) if the caller's
-  tx context satisfies the helper's query, use an **executor-form
-  helper** that takes the caller's connection (`&mut PgConnection`,
-  stays in the same tx — b022 read paths); (b) if the contexts genuinely
-  differ, use **sequential single-connection phases**: batch all reads
-  into ONE tx of the permissive context (JOIN / `EXISTS` in one query),
-  run heavy crypto (argon2, ~100ms) **outside** any tx, then open the
-  write tx (b027 `remove_email_credential`). Truth source (baoming
-  workspace): `docs/designs/db-pool-concurrency-discipline.md`.
+  A handler needing **two different RLS contexts** that opens the second
+  tx inside the first self-deadlocks at pool max (convoy: every request
+  holds one connection waiting for another; `idle in transaction` × pool
+  max). Equally forbidden when the second acquire hides inside **a helper
+  that self-opens a short tx** (audit record, tenant lookup, notify push);
+  `tokio::spawn`-ed side tasks are the only exemption. Correct shapes: (a)
+  an **executor-form helper** taking the caller's `&mut PgConnection` when
+  the caller's context satisfies the helper's query; (b) **sequential
+  phases** — batch reads into ONE permissive-context tx, run heavy crypto
+  (argon2, ~100ms) outside any tx, then open the dedicated write tx. Full
+  discipline: [fusion-db reference](references/fusion-db.md).
+- **A transaction-scoped `DbxPostgres`/`ModelManager` is single-task.**
+  The txn holder's depth counter and `SET LOCAL` GUCs assume serial use;
+  cloning the handle into concurrent tokio tasks corrupts depth counts,
+  interleaves SQL, and drops the RLS session vars. Concurrent branches
+  each open their own transaction.
 - **`DbxPostgres` manual transactions, never raw `sqlx::Transaction`.**
   Cross-module signatures take `dbx: &DbxPostgres`. `dbx.execute()` returns
   `u64` (rows affected) — `.rows_affected()` on it is a compile error.
@@ -148,6 +153,13 @@ Read these once; they trip people up because they diverge from default Rust / Ax
   application-side allowlist to a static column name before it reaches the
   SQL string. `Page` / `PageResult` do not exist either; the DTO is the
   application's (here: the proto contract).
+- **sqlx 0.9: dynamically built SQL strings MUST be wrapped in
+  `AssertSqlSafe`.** `sqlx::query(...)` accepts a static literal or an
+  `AssertSqlSafe(&str)` wrapper — nothing else. A `format!`-built statement
+  (savepoint names, `IN (...)` expansion) goes through
+  `sqlx::query(AssertSqlSafe(sql.as_str()))`, the explicit "not a literal,
+  still trusted" escape hatch. Fusion's own `DbxPostgres` does this
+  internally for its dynamic statements.
 - **`AuthLayer` / `ContextValidationLayer` are application-agnostic.** All
   specifics — exempt paths/RPCs, claim mappings, error codes — come from
   the config struct passed at construction. Nothing application-specific
@@ -185,18 +197,14 @@ Read these once; they trip people up because they diverge from default Rust / Ax
   old name `build()` is deprecated — it never "built and returned").
 - **`AuthLayer` has two token modes: JWE and opaque (self-managed session).**
   `AuthLayer::new` decrypts a JWE and maps claims per `claim_mappings`;
-  `AuthLayer::with_token_resolver(config, resolver)` hands the bearer token
-  to an app-supplied `AuthTokenResolver` (e.g. server-side session lookup
-  with revocation) which owns validation and returns the identity headers —
-  no JWE decryption. Both modes keep the anti-forgery guarantees (returned
-  header names stripped from the inbound request, unparseable values fail
-  closed); the resolver error type is deliberately `()` — every failure
-  maps to the same 401, the resolver logs what it can distinguish. In
-  opaque mode, persist only `sha256(token)` hex server-side (lookup and
-  revoke by hash — logout / change-password delete-by-hash); the plaintext
-  token lives only in the response body and memory, so a DB leak can't
-  become session forgery (repo precedents: `ops_tokens`, b027
-  `auth_tokens`).
+  `AuthLayer::with_token_resolver(config, resolver)` delegates validation
+  to an app-supplied `AuthTokenResolver` (server-side session lookup with
+  revocation) which returns the identity headers — no JWE decryption.
+  Both modes keep the anti-forgery guarantees (returned header names
+  stripped from the inbound request; unparseable values fail closed;
+  resolver errors are uniformly 401). Opaque mode persists only
+  `sha256(token)` hex — lookup and revoke by hash; a DB leak can't become
+  session forgery. Details: [fusion-rpc reference](references/fusion-rpc.md).
 - **Outbound system-mode tokens are minted with `[fusion.security.pwd]`
   `secret_key`.** When a bin calls a sibling bin's RPC as a system
   principal (no user token), it mints a JWE via
@@ -211,22 +219,20 @@ Read these once; they trip people up because they diverge from default Rust / Ax
   storage). Captcha challenges are one-shot (`verify` deletes on hit or
   miss); `RateLimiter` rejects with 429 + `Retry-After`.
 - **fusion-weixin `session_key` never persists or logs.** Dropped at the
-  `fusion-security::wechat` primitive layer; the two explicit escapes are
+  `fusion-security::wechat` primitive layer; the only escapes are
   `exchange_mp_with_session_key` → `MpSigningSession` (xpay dual-signing)
-  and `werun::decrypt_werun_snapshot` (step snapshot — decrypt-and-discard;
-  output is exactly two display values and steps MUST NOT drive
-  ranking / completion judgement) — `SessionKey` is `ZeroizeOnDrop` with
-  redacted Debug, and copies out of `expose_for_signing()` are the
-  caller's discipline.
+  and `werun::decrypt_werun_snapshot` (decrypt-and-discard; steps MUST
+  NOT drive ranking / completion judgement). `SessionKey` is
+  `ZeroizeOnDrop` with redacted Debug; `expose_for_signing()` copies are
+  the caller's discipline.
 - **wxpay: response verification is fail-closed; OAEP is SHA-1 by
-  official decree.** API responses are verified like callbacks (same
-  `Wechatpay-*` header family) — wrong signature / unknown serial →
-  reject un-parsed (exempt: bill downloads, integrity via SHA1 digest;
-  204 no-body). Sensitive fields are RSAES-OAEP **SHA-1 + MGF1-SHA-1**
-  (official Java SDK interop — never switch to SHA-256). Transport
-  failures retry once on backup domain `api2.mch.weixin.qq.com`; HTTP
-  responses — incl. 4xx rejections — never fail over. Details:
-  [fusion-weixin reference](references/fusion-weixin.md).
+  official decree.** API responses are verified like callbacks (wrong
+  signature / unknown serial → reject; exempt: bill downloads, integrity
+  via SHA1 digest; 204 no-body). Sensitive fields use RSAES-OAEP
+  **SHA-1 + MGF1-SHA-1** (official Java SDK interop — never SHA-256).
+  Transport failures retry once on backup domain
+  `api2.mch.weixin.qq.com`; HTTP responses — incl. 4xx — never fail
+  over. Details: [fusion-weixin reference](references/fusion-weixin.md).
 - **`llm::usage_batch` is best-effort, not billing-grade.** Drops are
   counted in `UsageMetrics`, but a killed process loses the queue.
   Shutdown = drop all `AiUsageSink` clones, then await the writer
@@ -292,10 +298,8 @@ pub struct UserService { mm: AppModelManager }
 impl UserService {
     pub fn new(mm: AppModelManager) -> Self { Self { mm } }
 
-    // Sibling calls share the same mm so ctx propagates without rewiring.
-    fn profile_service(&self) -> ProfileService {
-        ProfileService::new(self.mm.clone())
-    }
+    // Sibling calls share the same mm so ctx propagates without rewiring:
+    fn profile_service(&self) -> ProfileService { ProfileService::new(self.mm.clone()) }
 
     pub async fn create(&self, params: CreateParams) -> fusions::Result<User> {
         self.mm.transaction(|mm| async move {
@@ -311,15 +315,20 @@ impl UserService {
 
 ### Per-request `mm` injection (app-side wiring)
 
-fusions does NOT ship a context-injection middleware: the mapping
-"trusted header → `AppContext` field" and the list of exempt RPCs are
-application-specific. Every fusion application implements the same shape:
+fusions does NOT ship context injection for a **typed** `AppContext`: the
+mapping "trusted header → `AppContext` field" and the exempt-RPC list are
+application-specific. For the default `Ctx` path the pieces exist —
+`fusion-web`'s `WebAuth` middleware inserts the `Ctx` into
+`request.extensions`, and `fusions::web_utils::extract_model_manager(&parts,
+&app)` chains extensions → ctx → `with_ctx` into a scoped `ModelManager`.
+Applications with a custom `AppContext` implement the same shape:
 
 1. A Tower `Layer` placed **after `AuthLayer`** reads the injected trusted
    headers, builds an `AppContext`, clones the base `AppModelManager`,
    `with_ctx(...)`, and inserts both into `request.extensions`.
-2. Handlers pull the scoped `mm` from `Context::extensions` (ConnectRPC)
-   or `Parts::extensions` (Axum) via a thin app helper, then construct
+2. Handlers pull the scoped `mm` from `RequestContext::extensions`
+   (ConnectRPC) or `Parts::extensions` (Axum) via a thin app helper (the
+   default-path version is `extract_model_manager` above), then construct
    the application service inline.
 3. For exempt endpoints (Login / RefreshToken / health), an app helper
    builds a base `mm` with a "system" `AppContext` so the handler call
@@ -335,12 +344,12 @@ axum_router
     .layer(auth_layer)           // fusions::rpc::AuthLayer
     .layer(cors)
 
-async fn get_user(ctx: Context, req: GetUserRequest)
-    -> Result<(GetUserResponse, Context), ConnectError>
+async fn get_user(ctx: RequestContext, req: ServiceRequest<'_, GetUserRequest>)
+    -> ServiceResult<GetUserResponse>
 {
-    let svc = UserService::new(mm_from_ctx(&ctx)?.clone());
-    let user = svc.get(req.id).await?;
-    Ok((user.into(), ctx))
+    let svc = UserService::new(mm_from_ctx(ctx.extensions())?.clone());
+    let user = svc.get(req.id.clone()).await?;
+    Response::ok(user.into())
 }
 ```
 
@@ -368,14 +377,8 @@ let auth_layer = fusions::rpc::AuthLayer::new(security_setting, fusions::rpc::Au
     // exemption — callers with neither token nor subject still get 401.
     trusted_subject_rpcs: &[("myapp.permission.v1.PermissionService", "ListUsersByPermission")],
     claim_mappings: &[
-        fusions::rpc::ClaimMapping {
-            header: "x-principal-id",
-            source: fusions::rpc::ClaimSource::Subject,
-        },
-        fusions::rpc::ClaimMapping {
-            header: "x-scope-id",
-            source: fusions::rpc::ClaimSource::String("scope_id"),
-        },
+        fusions::rpc::ClaimMapping { header: "x-principal-id", source: fusions::rpc::ClaimSource::Subject },
+        fusions::rpc::ClaimMapping { header: "x-scope-id", source: fusions::rpc::ClaimSource::String("scope_id") },
     ],
     cookie_token_name: "access_token",
     error_code: "unauthenticated",
@@ -385,8 +388,7 @@ let auth_layer = fusions::rpc::AuthLayer::new(security_setting, fusions::rpc::Au
 // ContextValidationLayer follows the same config-struct pattern
 // (ContextValidationConfig { context_header, trigger_value, require_header, … }) —
 // full shape in the fusion-rpc reference (§ ContextValidationLayer — 上下文校验).
-
-// .layer(): last applied runs first; full stack = router.layer(validation).layer(auth_layer)
+// .layer(): last applied runs first (auth innermost).
 router.layer(auth_layer)
 ```
 
@@ -411,7 +413,7 @@ dbx.commit_txn().await?;
 
 RLS applications MUST NOT call `mm.transaction` directly — it is a bare
 `BEGIN; …; COMMIT;` with no `set_config(...)`. Use the application helper that
-layers the session vars on top (in this repo: `hetu_core::db::with_read_txn` /
+layers the session vars on top (the consuming app's `with_read_txn` /
 `with_write_txn` and their `_pg` variants).
 
 ### Repo function (replaces BMC)
@@ -423,19 +425,12 @@ use fusions::sql::store::DbxPostgres;
 pub struct UserRow { pub id: i64, pub name: String }
 
 // dbx methods return Result<_, DbxError>; `?` lifts into SqlError (or the app's own error).
+// execute() returns u64 (rows affected) — .rows_affected() on it is a compile error.
 pub async fn find_by_id(dbx: &DbxPostgres, id: i64) -> Result<Option<UserRow>, SqlError> {
     let row = dbx.fetch_optional(
         sqlx::query_as::<_, UserRow>("SELECT id, name FROM users WHERE id = $1").bind(id),
     ).await?;
     Ok(row)
-}
-
-pub async fn rename(dbx: &DbxPostgres, id: i64, name: &str) -> Result<u64, SqlError> {
-    // execute returns u64 (rows affected) — .rows_affected() on it is a compile error.
-    let n = dbx.execute(
-        sqlx::query("UPDATE users SET name = $2 WHERE id = $1").bind(id).bind(name),
-    ).await?;
-    Ok(n)
 }
 ```
 
@@ -443,14 +438,14 @@ pub async fn rename(dbx: &DbxPostgres, id: i64, name: &str) -> Result<u64, SqlEr
 
 | Feature        | Includes                       |
 | -------------- | ------------------------------ |
-| `full`         | web + db + security + ai + rpc + weixin |
+| `full`         | web + db + security + ai + rpc + weixin + mail |
 | `api`          | web + db + security            |
 | `web-server`   | web + db                       |
 | `microservice` | web + db + security + rpc      |
 | `oauth`        | security + OAuth2              |
 
 Individual: `web`, `db`, `db-sqlite`, `security`, `ai`, `rpc`, `weixin`,
-`aliyun-acs3`, `openapi`, `logforth`, `tracing`, `ulid`.
+`mail`, `aliyun-acs3`, `openapi`, `logforth`, `tracing`, `ulid`.
 
 Standalone workspace crates (not in the aggregate feature matrix):
 `fusion-mq` (`with-postgres`); `fusion-storage` (default `fs`; backends
@@ -458,6 +453,9 @@ Standalone workspace crates (not in the aggregate feature matrix):
 (Tencent), `access_key`/`secret_key` map to `secret_id`/`secret_key`;
 an unselected backend errors in `build_operator`); `hetuflow` (default
 `runtime`; layers `core` → `runtime` → `sqlx` → `service`).
+Aggregate-gated but with its own sub-features: `fusion-mail`
+(default `file` + `tokio1` — Message building, file/discard transports;
+`smtp` adds rustls SMTP + connection pool; `dkim` adds signing).
 
 ## Error handling
 
@@ -490,11 +488,11 @@ Cross-crate `From<X> for DataError` impls (all in `fusions::error`):
 | `fusion-db`/sql     | `SqlError`, `DbxError`, `sqlx::Error`           | `db`         |
 | `fusion-ai`         | `AiError`                                       | `ai`         |
 | `fusion-weixin`     | `WeixinError`（Invalid→401 · Unavailable→503 · MissingUnionid→500） | `weixin` |
+| `fusion-mail`       | `MailError` — re-exported under `mail` but **no `From`**; map app-side | — |
 
-Plus always-on: `std::io::Error`, `serde_json::Error`, `uuid::Error`,
-`chrono::ParseError`, `std::net::AddrParseError`, `std::time::SystemTimeError`,
-`tokio::sync::{mpsc,oneshot}`, `tokio::task::JoinError`, `mea::mpsc::SendError`,
-`config::ConfigError`.
+Plus always-on: `std::io` / `serde_json` / `uuid` / `chrono::ParseError` /
+`AddrParseError` / `SystemTimeError` / `tokio::sync::{mpsc,oneshot}` /
+`tokio::task::JoinError` / `mea::mpsc::SendError` / `config::ConfigError`.
 
 Map at the smallest scope (repo → service → handler boundary). Application
 `main` returning `fusions::Result<()>` automatically converts
@@ -518,5 +516,6 @@ touching that module — they are detailed and would crowd context.
 | 对象存储 Operator 工厂、预签名 URL（云 native / fs HMAC）、后端 feature 映射 | [fusion-storage](references/fusion-storage.md)                    |
 | Durable workflow：定义校验 / 推进决策 / `WorkflowService` / outbox·timer workers | [hetuflow](references/hetuflow.md)                                  |
 | `ModelManager<C>` / `ModelContext`, `DbxPostgres` + sqlx repo shape, transactions, `SqlError` | [fusion-sql](references/fusion-sql.md)      |
-| OpenAI-compatible LLM wire (Chat Completions / Responses 工厂分化), graph-flow Task/Graph/Session, usage metering + `usage_batch` 批量落库, streaming STT, TTS/声纹 providers | [fusion-ai](references/fusion-ai.md) |
+| OpenAI-compatible LLM wire (Chat Completions / Responses 工厂分化), graph-flow Task/Graph/Session, usage metering + `usage_batch` 批量落库, streaming STT, TTS/声纹 providers, video generation 路由 | [fusion-ai](references/fusion-ai.md) |
+| SMTP (rustls) / file / recording 邮件传输、DKIM、Stub/Recording 测试替身 | [fusion-mail](references/fusion-mail.md) |
 | Feature flag combinations, top-level re-exports, quick-start    | [fusions](references/fusions.md)                                      |

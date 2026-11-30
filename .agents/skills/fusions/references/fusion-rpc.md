@@ -6,18 +6,18 @@ ConnectRPC 集成层：服务挂载、认证中间件、上下文校验。
 
 ```rust
 use fusions::rpc::{
-    // 服务挂载
-    mount_rpc_services,
+    // 服务挂载（server 子模块，不在 crate 根）
+    server::mount_rpc_services,
     // 东西向客户端 transport（自愈）
     ConnectTransport, TransportConfig, build_connect_transport, build_connect_transport_with,
     // 认证中间件
     AuthLayer, AuthConfig, ClaimMapping, ClaimSource, TrustedSubject,
     // 上下文校验
     ContextValidationLayer, ContextValidationConfig,
-    // 配置
-    RpcPlugin, RpcConfig, RpcClientConfig, RpcStartInfo, RpcSettings,
-    // ConnectRPC re-exports
-    ConnectError, ConnectRpcService, Context, ErrorCode,
+    // 配置（RpcConfig / RpcClientConfig 在 config 子模块，不在 crate 根）
+    RpcPlugin, RpcStartInfo, RpcSettings,
+    // ConnectRPC re-exports（connectrpc 0.9 线）
+    ConnectError, ConnectRpcService, ErrorCode, RequestContext, Response, ServiceResult,
 };
 ```
 
@@ -28,7 +28,7 @@ use fusions::rpc::{
 将 ConnectRPC Router 挂载为 Axum fallback service，支持 Connect + gRPC + gRPC-Web 三协议。
 
 ```rust
-use fusions::rpc::{mount_rpc_services, RpcConfig};
+use fusions::rpc::{server::mount_rpc_services, config::RpcConfig};
 use connectrpc::Router as ConnectRouter;
 
 let connect_router = ConnectRouter::new()
@@ -124,7 +124,7 @@ stateDiagram-v2
 
 ### 为什么 TCP 层而非 h2 PING
 
-connectrpc 0.6 公开 API 中"自定义 connector"（配 connect-timeout / keepalive / user_timeout）与"自定义 h2 builder"（配 h2 PING）**互斥**，且 connectrpc 为第三方 crate 不可改；connect-timeout + user_timeout 必须走 connector，故半开探测由 TCP 层承担。TCP 探活是**内核层**、不受应用 CPU 停顿影响 → 不误杀健康的稀疏长流（如 voice bidi），并保活 NAT / LB 映射。bin↔bin 直连内网 h2c（无中间 L7 代理），TCP 层探活等效。仅当 bin 间出现吞 TCP keepalive 的 L7 代理时再议 h2 PING。
+connectrpc 公开 API 中"自定义 connector"（配 connect-timeout / keepalive / user_timeout）与"自定义 h2 builder"（配 h2 PING）**互斥**，且 connectrpc 为第三方 crate 不可改；connect-timeout + user_timeout 必须走 connector，故半开探测由 TCP 层承担。TCP 探活是**内核层**、不受应用 CPU 停顿影响 → 不误杀健康的稀疏长流（如 voice bidi），并保活 NAT / LB 映射。bin↔bin 直连内网 h2c（无中间 L7 代理），TCP 层探活等效。仅当 bin 间出现吞 TCP keepalive 的 L7 代理时再议 h2 PING。
 
 > 通用行为契约见 sdd skill 的 `service-dependency-contract` §4.4（按 skill 名发现加载）；项目落地指针见 skill 目录同级的 `fusions.overlay.md`（消费方仓内）。
 
@@ -282,7 +282,7 @@ pub trait AuthTokenResolver: Send + Sync + 'static {
 401，可区分的失败种类由 resolver 自己记日志。若未来要按失败种类分支，扩成
 结构化错误是 breaking change——有真实下游需要时再引入。
 
-> 消费样例（e004 落地形态）：resolver 持 `ModelManager`，查会话表的
+> 消费样例（典型落地形态）：resolver 持 `ModelManager`，查会话表的
 > `token_hash` + `expires_at` + `revoked_at`，命中则返回
 > `[("x-account-id", account_id.to_string())]`。
 
@@ -387,13 +387,16 @@ fusion-rpc 自身不直接抛 `DataError`（auth/validation middleware 内部直
 
 ```rust
 use fusions::DataError;
-use connectrpc::{ConnectError, ErrorCode};
+use connectrpc::{ConnectError, ErrorCode, RequestContext, Response, ServiceResult};
 
-// service 层抛 DataError，handler 用 ? 转 ConnectError
-async fn get_user(ctx: Context, req: ...) -> Result<(User, Context), ConnectError> {
-    let svc = UserService::new(mm_from_ctx(&ctx)?.clone());
-    let user = svc.get(req.id).await?;   // DataError → ConnectError
-    Ok((user, ctx))
+// connectrpc 0.9 handler 契约：(RequestContext, ServiceRequest<Req>) -> ServiceResult<Resp>。
+// service 层抛 DataError，handler 用 ? 转 ConnectError，Response::ok 包装返回值。
+async fn get_user(ctx: RequestContext, req: ServiceRequest<'_, GetUserRequest>)
+    -> ServiceResult<GetUserResponse>
+{
+    let svc = UserService::new(mm_from_ctx(ctx.extensions())?.clone());
+    let user = svc.get(req.id.clone()).await?;   // DataError → ConnectError
+    Response::ok(user)
 }
 
 // 反方向：调用上游 RPC client，ConnectError 转回 DataError
@@ -408,10 +411,39 @@ let resp = client.get_user(...).await?;   // ConnectError → DataError
 2. **配置静态化**: AuthConfig / ContextValidationConfig 全部使用 `&'static` — 编译时确定，零运行时开销
 3. **豁免完整**: Login、RefreshToken、SelectContext 等认证/上下文切换 RPC 必须加入豁免列表
 4. **ClaimSource 选择**: 可能同时为 string 或 int 的字段使用 `StringOrI64`
-5. **请求级 ctx 注入是应用职责**：fusions 不内置 ctx 注入中间件，因为可信 header 与 `AppContext` 字段的映射是应用特定的。推荐做法是应用 crate 自行实现一个 Tower `Layer`，置于 `AuthLayer` 之后、route 之前——该层读取 AuthLayer 注入的 trusted headers，构造 `AppContext`，clone base `ModelManager<AppContext>` + `with_ctx(...)`，然后把 ctx 与 scoped mm 一并写入 `request.extensions`。handler 通过 `Context::extensions`（ConnectRPC）或 `Parts::extensions`（Axum）取出 scoped mm 后 inline 构造 application service，**不要**从全局 DI 拿 service。
+5. **请求级 ctx 注入是应用职责**：fusions 不内置（typed `AppContext` 的）ctx 注入中间件，因为可信 header 与 `AppContext` 字段的映射是应用特定的。推荐做法是应用 crate 自行实现一个 Tower `Layer`，置于 `AuthLayer` 之后、route 之前——该层读取 AuthLayer 注入的 trusted headers，构造 `AppContext`，clone base `ModelManager<AppContext>` + `with_ctx(...)`，然后把 ctx 与 scoped mm 一并写入 `request.extensions`。handler 通过 `RequestContext::extensions()`（ConnectRPC）或 `Parts::extensions`（Axum）取出 scoped mm 后 inline 构造 application service，**不要**从全局 DI 拿 service。
+
+## Utils
+
+`fusions::rpc::utils` 的小工具（handler / 中间件侧常用）：
+
+```rust
+use fusions::rpc::utils::*;
+
+// 解析 ConnectRPC 路径 "/pkg.Service/Method" → (service, method)
+parse_rpc_path(path) -> Option<(&str, &str)>
+
+// 从 RequestContext 提取已验证载荷（AuthLayer 注入的可信 header 面）
+extract_payload_from_context(&SecuritySetting, &RequestContext) -> Result<CtxPayload, ConnectError>
+extract_token_from_headers(&HeaderMap) -> Result<&str, ConnectError>
+parse_uuid(&str) -> Result<Uuid, ConnectError>
+
+// 错误桥接：任意 std::error::Error → ConnectError(Internal)
+e.into_internal()
+
+// 带 ErrorCode 的错误直通（防止 blanket impl 把精确错误码降级成 Internal）
+ConnectErrorPassthrough::into_connect_error(err_with_code)
+```
+
+## AuthConfig::DEFAULT
+
+`AuthConfig` 提供 `DEFAULT` 常量；字段演进时用 `..AuthConfig::DEFAULT` spread 补缺省值，避免 struct-literal 配置在新增字段时编译红。
 
 ## Examples from Codebase
 
 - `crates/fusion-rpc/src/auth_middleware.rs` - AuthLayer 实现 + 单元测试
 - `crates/fusion-rpc/src/context_validation_middleware.rs` - ContextValidationLayer 实现 + 单元测试
 - `crates/fusion-rpc/src/server.rs` - mount_rpc_services 实现
+- `crates/fusion-rpc/src/client.rs` - 东西向自愈 transport 工厂（build_connect_transport*）
+- `crates/fusion-rpc/src/config.rs` - RpcConfig / RpcClientConfig
+- `crates/fusion-rpc/src/utils.rs` - 路径解析 / 载荷提取 / 错误桥接小工具

@@ -48,7 +48,7 @@ let mp = client.exchange_mp(&js_code).await?;                    // openid 锚�
   防空凭据出站被微信 40013 误映射成 `Invalid`（凭据错误与通道未启用是两类故障）。
 - `WeixinCredentials` 携密纪律：手写脱敏 `Debug`（secret 恒 `<REDACTED>`，appid
   是前端可见公开标识保留）；全空（未启用）或全配（可用）才合法，**半配由消费方
-  启动期断言拒**（`is_configured` / `is_configured` 分面判定）。
+  启动期断言拒**（`is_configured` / `is_configured_mp` 分面判定）。
 
 ## session_key 纪律（隐私红线）
 
@@ -86,6 +86,11 @@ snap.step_date;            // 快照日期（yyyy-MM-dd）
 - **步数 MUST NOT 参与完赛判定与排行榜排序**（消费方约束——仅展示快照）。
 - 形态：AES-128-CBC（key = session_key base64 解码 16 字节）+ PKCS#7，与
   `push::decrypt_aes_message` 同线。
+- `WeRunError` 三变体：`Malformed`（密文 / IV 解析）/ `Watermark`(跨应用) /
+  `NoEntry`（目标日期无快照条目）。
+- 组合原语 `WeixinLoginClient::decrypt_werun_steps(code, encrypted_data, iv,
+  today)`：code → 携密会话 → 解密 → 快照一气呵成（appid 不外泄、水印校验
+  crate 内闭合）；分步控制时才用上面的 `decrypt_werun_snapshot`。
 
 ## xpay 虚拟支付原语（`xpay` 模块）
 
@@ -191,7 +196,8 @@ let sf: SensitiveField = client.encrypt_sensitive(plaintext)?; // OAEP 密文 + 
   / `build_authorization`（`WECHATPAY2-SHA256-RSA2048` 头）/ `miniapp_pay_sign`
   （小程序调起支付二次签名）；官方算例向量已收录。
 - `verify::verify_callback_signature`：回调验签（`timestamp\nnonce\nbody\n`，
-  按 `Wechatpay-Serial` 选钥）。
+  按 `Wechatpay-Serial` 选钥；消息串构造单点 `sign::build_callback_message`）。
+- `xpay::hmac_sha256_hex`：公开 HMAC-SHA256 hex 助手（xpay 签名族同源，可复用）。
 - `crypt`：`decrypt_callback_resource`（AES-256-GCM，nonce 为 12 字节明文串非
   Base64）/ `encrypt_sensitive_field` / `decrypt_oaep`——**OAEP = SHA-1 +
   MGF1-SHA-1（官方 Java SDK 口径，MUST NOT 换 SHA-256）**，明文 ≤ 214 字节。

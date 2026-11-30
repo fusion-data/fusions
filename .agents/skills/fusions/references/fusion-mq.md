@@ -22,6 +22,30 @@ The crate default feature is `with-postgres`. There is no `fusions::mq`
 module and no `fusions::error` conversion for `MqError`; map MQ failures at
 the application boundary.
 
+## Core types
+
+```rust
+pub struct EventId(pub Uuid);        // id 由 provider 侧 INSERT … RETURNING 生成
+
+pub enum EventStatus { Pending, Processing, Completed, Failed }  // serde lowercase
+
+pub struct ClaimedEvent {
+    pub id: EventId,
+    pub event_type: String,
+    pub source_service: String,
+    pub target_service: String,
+    pub payload: serde_json::Value,
+    pub retry_count: i32,
+    pub max_retries: i32,
+    // …（时间戳与状态列）
+}
+```
+
+`MqError` 变体：`ConfigInvalid` / `ConnectionFailed` / `PublishFailed` /
+`ClaimFailed` / `AckFailed` / `Serialization` / `Timeout` / `NotFound` /
+`Sqlx` / `Json`。测试 / 自接线入口：`PostgresEventQueueProvider::from_pool(pool,
+table_name)`（绕过配置直连现成池）。
+
 ## Plugin
 
 Register the plugin once at application startup. It reads `[fusion.mq]` and,
@@ -137,8 +161,11 @@ stuck.
 ## Code Locations
 
 - `crates/fusion-mq/src/lib.rs` — crate boundary and direct exports
+- `crates/fusion-mq/src/types.rs` — `EventId` / `EventStatus` / `ClaimedEvent`
+- `crates/fusion-mq/src/error.rs` — `MqError`
 - `crates/fusion-mq/src/plugin.rs` — `MessageQueuePlugin`
 - `crates/fusion-mq/src/config.rs` — `MqConfig` / `PostgresMqConfig`
 - `crates/fusion-mq/src/producer.rs` — `EventProducerHandle`
 - `crates/fusion-mq/src/consumer.rs` — `EventConsumerHandle` / `RetryDecision`
 - `crates/fusion-mq/src/postgres/` — Postgres provider
+- `crates/fusion-mq/tests/postgres.rs` — 集成测（`FUSION_MQ_TEST_URL` 未设时默认跳过；每 case 独立表 `mq_test_<uuid>`，结束 DROP）

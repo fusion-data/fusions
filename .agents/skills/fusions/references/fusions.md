@@ -32,6 +32,8 @@ fusions = { version = "0.3", features = ["api", "oauth"] }
 | `ai`        | LLM providers + graph_flow | fusion-ai                              |
 | `rpc`       | ConnectRPC                 | fusion-rpc, connectrpc                 |
 | `weixin`    | 微信登录编排 + wxpay 支付原语 | fusion-weixin                          |
+| `mail`      | 邮件发送（SMTP/file/录制） | fusion-mail                            |
+| `aliyun-acs3` | 阿里云 ACS3-HMAC-SHA256 请求签名 | security + fusion-security/with-aliyun-acs3 |
 | `ulid`      | ULID 支持                  | ulid, utoipa/ulid                      |
 
 ### 可选功能
@@ -46,7 +48,7 @@ fusions = { version = "0.3", features = ["api", "oauth"] }
 
 | Feature        | 包含                                 |
 | -------------- | ------------------------------------ |
-| `full`         | web + db + security + ai + rpc + weixin |
+| `full`         | web + db + security + ai + rpc + weixin + mail |
 | `api`          | web + db + security                  |
 | `web-server`   | web + db                             |
 | `microservice` | web + db + security + rpc            |
@@ -93,12 +95,17 @@ pub use fusion_sql as sql;
 #[cfg(feature = "weixin")]
 pub use fusion_weixin as weixin;
 
+#[cfg(feature = "mail")]
+pub use fusion_mail as mail;
+
 #[cfg(feature = "web")]
 pub mod web_utils;
 ```
 
 `fusion-mq`、`fusion-storage`、`hetuflow*` are not re-exported by `fusions`;
 import them as `fusion_mq::*` / `fusion_storage::*` / `hetuflow::*`.
+（`fusion-mail` 经 `mail` feature re-export 为 `fusions::mail`，但**无**
+`From<MailError> for DataError` ——错误在应用边界自映射。）
 
 ## Error 模型
 
@@ -127,6 +134,8 @@ DataError::retry_limit("Too many attempts", 5)
 | `fusion_web::WebError` 双向 | `web` |
 | `fusion_security::SecurityError` | `security` |
 | `fusion_ai::AiError` | `ai` |
+| `fusion_weixin::WeixinError` | `weixin` |
+| `fusion_mail::MailError` | —— 无 From（`mail` re-export 但错误自映射） |
 
 映射语义要点（新增转换时对齐）：
 
@@ -146,7 +155,7 @@ DataError::retry_limit("Too many attempts", 5)
 use fusions::{
     core::{Application, application::ApplicationBuilder, plugin::Plugin, async_trait},
     db::TypedDbPlugin,
-    web::{Router, WebServerBuilder, WebError, WebResult},
+    web::{Router, server::WebServerBuilder, WebError, WebResult},
 };
 use axum::routing::get;
 use crate::{AppContext, AppModelManager}; // AppContext: fusions::sql::ModelContext
@@ -224,8 +233,9 @@ async fn main() -> fusions::Result<()> {
 
 use fusions::{
     core::Application,
-    ai::{ClientFactory, AgentConfig, graph_flow::*},
-    web::{Router, WebServerBuilder},
+    ai::llm::factory::{LlmProviderConfig, build_provider},
+    ai::graph_flow,
+    web::{Router, server::WebServerBuilder},
 };
 ```
 
@@ -241,7 +251,7 @@ use fusions::common::ctx::{Ctx, CtxPayload};
 use fusions::common::time::{now_offset, OffsetDateTime};
 
 // Web
-use fusions::web::{Router, WebError, WebResult, WebServerBuilder, ok_json};
+use fusions::web::{Router, WebError, WebResult, server::WebServerBuilder, ok_json};
 use axum::{Json, Path, routing::{get, post}};
 
 // 数据库（无宏、无 BMC、无 Page —— SQL 走 sqlx + DbxPostgres）
@@ -251,10 +261,10 @@ use fusions::sql::store::{Dbx, DbxPostgres};
 use fusions::sql::id::Id;
 
 // RPC (ConnectRPC)
-use fusions::rpc::{mount_rpc_services, AuthLayer, AuthConfig, TrustedSubject};
+use fusions::rpc::{server::mount_rpc_services, AuthLayer, AuthConfig, TrustedSubject};
 
 // AI
-use fusions::ai::factory::{ClientFactory, AgentConfig};
+use fusions::ai::llm::factory::{LlmProviderConfig, build_provider};
 use fusions::ai::graph_flow::{Graph, FlowRunner};
 
 // 安全

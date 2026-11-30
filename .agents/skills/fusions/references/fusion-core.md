@@ -7,7 +7,7 @@
 ```rust
 use fusions::core::{
     Application,
-    application::{ApplicationBuilder, ShutdownRecv},
+    application::ApplicationBuilder,   // shutdown receiver 类型经 app.shutdown_recv() 返回值取用，无根 re-export
     component::{Component, ComponentArc, ComponentInstaller, DynComponentArc},
     configuration::{Configurable, ConfigRegistry, FusionConfigRegistry, FusionSetting, SecuritySetting},
     plugin::Plugin,
@@ -57,8 +57,9 @@ impl Plugin for MyPlugin {
 
     async fn build(&self, app: &mut ApplicationBuilder) {
         // 异步阶段：获取配置和组件（注册的应是长期单例，例如 client 池/调度器，
-        // 而不是请求级 application service——后者由 handler 内 inline 构造）
-        let config: MyConfig = app.get_config()?;
+        // 而不是请求级 application service——后者由 handler 内 inline 构造）。
+        // 注意 trait 的 build 返回 ()——failible 取值用 expect，不能用 ?
+        let config: MyConfig = app.get_config().expect("my_plugin config");
         let mm: AppModelManager = app.component();
 
         // 创建并注册组件（示例：HTTP/RPC client 池）
@@ -98,7 +99,7 @@ ApplicationBuilder::new()
   → add_plugin() x N
   → build() / run()
     → build_plugins()           # 拓扑排序 + 依赖检测（循环检测）
-    → auto_inject_component()   # inventory 收集 → 按依赖分轮解析（最多 10 轮）
+    → auto_inject_component()   # inventory 收集 → 按依赖分轮解析，零进展即 panic（循环 / 缺依赖）
     → build_application()       # 设置全局单例 (OnceLock)
     → set_global()
 ```
@@ -154,19 +155,20 @@ use crate::AppModelManager;
 // ✅ 例子：网关 RPC client 池——进程级单例，无 per-request ctx
 #[derive(Clone, Component)]
 pub struct GatewayClients {
-    #[component]                      // 自动从 Application 组件注册表注入
+    #[component]                      // 自动从 Application 组件注册表注入（panic 版语义）
     mm: AppModelManager,              // base mm，仅用于 client 初始化
 
-    #[config]                         // 自动从配置系统注入（实现 Configurable 的类型）
-    config: Arc<GatewayConfig>,
+    #[config]                         // 自动从配置系统注入（实现 Configurable 的类型；裸类型，不要包 Arc<>）
+    config: GatewayConfig,
 
     http_client: reqwest::Client,     // 非注入字段，使用 Default::default()
 }
 ```
 
-> `#[derive(Component)]` 自动生成 `ComponentInstaller` 并通过 `inventory::submit!` 提交，无需手动注册。
+> `#[derive(Component)]` 自动生成 `ComponentInstaller` 并通过 `inventory::submit!` 提交，无需手动注册
+> （另有 `submit_component!` 宏可手工提交）。
 
-### ComponentArc / ConfigArc
+### ComponentArc
 
 ```rust
 #[derive(Clone, Component)]
@@ -174,9 +176,8 @@ pub struct MyInfraSingleton {
     #[component]               // typed ModelManager 直接注入
     mm: AppModelManager,
 
-    // 如需 Arc 引用：
-    // other: ComponentArc<OtherSingleton>,  // app.try_component_arc::<T>()
-    // config: ConfigArc<MyConfig>,           // 配置包装注入
+    // 如需 Arc 引用：裸 ComponentArc<T> 字段 = try_component_arc 后 Err 即 panic
+    // other: ComponentArc<OtherSingleton>,
 }
 ```
 
@@ -200,13 +201,15 @@ impl UserService {
 }
 ```
 
-handler 通过 Tower 中间件注入的请求级 mm 取用：
+handler 通过 Tower 中间件注入的请求级 mm 取用（connectrpc 0.9 handler 契约）：
 
 ```rust
-async fn get_user(ctx: Context, req: ...) -> Result<(User, Context), ConnectError> {
-    let svc = UserService::new(mm_from_ctx(&ctx)?.clone());
-    let user = svc.get(req.id).await?;
-    Ok((user, ctx))
+async fn get_user(ctx: RequestContext, req: ServiceRequest<'_, GetUserRequest>)
+    -> ServiceResult<GetUserResponse>
+{
+    let svc = UserService::new(mm_from_ctx(ctx.extensions())?.clone());
+    let user = svc.get(req.id.clone()).await?;
+    Response::ok(user)
 }
 ```
 
@@ -289,7 +292,7 @@ impl Configurable for DatabaseConfig {
 ### 配置源
 
 ```rust
-use fusions::core::configuration::{File, FileFormat};
+use config::{File, FileFormat};   // config crate 直引（configuration 模块不 re-export）
 
 // TOML 文件（panic 版；fallible 版为 try_add_config_source / try_prepend_config_source）
 app.add_config_source(File::from_path("config.toml", FileFormat::Toml)?);
@@ -339,15 +342,16 @@ let security: &SecuritySetting = settings.security();
 
 ```rust
 pub struct FusionSetting {
-    pub app: AppSetting,       // run_mode, name, time_offset
-    pub security: SecuritySetting,  // 密钥配置（ZeroizeOnDrop 保护）
-    pub log: LogSetting,
+    app: AppSetting,           // run_mode, name, time_offset —— 字段私有，经 getter 读
+    security: SecuritySetting, // 密钥配置（ZeroizeOnDrop 保护）
+    log: LogSetting,
 }
 
 pub struct SecuritySetting {
-    pub pwd: PwdConf,          // secret_key, expires_in, default_pwd
-    pub token: TokenConf,      // secret_key, public_key, private_key (ZeroizeOnDrop)
+    pwd: PwdConf,              // secret_key, expires_in, default_pwd（经 getter 读）
+    token: TokenConf,          // secret_key, public_key, private_key (ZeroizeOnDrop)
 }
+// 读法：app.fusion_setting().security() -> &SecuritySetting
 ```
 
 ### 配置格式 (TOML)
@@ -381,6 +385,10 @@ pub trait Plugin: Any + Send + Sync {
     async fn build(&self, _app: &mut ApplicationBuilder) {}
 }
 ```
+
+> `immediately() = true` = 构建期同步构建、**不入 plugin registry**——内部取不到
+> registry 组件，只用于「必须先于一切装配」的配置注入类 plugin。
+> `Application::global()` panic 版之外另有 `try_global()` fallible 版。
 
 ### 插件顺序
 
@@ -498,6 +506,8 @@ DataError::internal(code, message, source)
 // fusion_web::WebError ↔ DataError           (feature = "web")
 // fusion_security::SecurityError     → DataError (feature = "security")
 // fusion_ai::AiError                 → DataError (feature = "ai")
+// fusion_weixin::WeixinError         → DataError (feature = "weixin")
+// fusion_mail::MailError             —— 无 From（虽经 mail feature re-export），应用侧自行 map_err
 ```
 
 ## Best Practices

@@ -13,9 +13,13 @@ STT、graph-flow 执行引擎、usage metering、可选 image / audio / video ge
 | Feature      | Description                                       |
 | ------------ | ------------------------------------------------- |
 | `with-db`    | `PostgresSessionStorage` for graph-flow sessions  |
-| `image`      | Image generation / edit providers（openai_compatible 本地实装） |
-| `audio`      | 音频生成（TTS）/ 批量转写（**流式 STT 不受此 gate**，`speech_to_text` 与 `providers` 恒可用） |
+| `image`      | Image generation / edit providers（openai_compatible 本地实装 + dashscope `DashScopeImageGeneration`：qwen-image 异步任务文生图〔提交 + 轮询〕） |
+| `audio`      | 仅 gate `openai_compatible` 的 `audio_generation` 模块（TTS 生成）；`transcription` / `speech_to_text` / `providers` **恒可用** |
 | `video`      | Video generation (`video_generation` module)      |
+
+default = `with-db` + `image` + `audio` + `video`（+ `schemars/chrono04`）。
+`mcp`（dep:rmcp）已声明但源码零门控——预留按需开启，勿在文档/代码里当现有能力引用；
+`docsrs` 仅文档构建用。
 
 `fusions` re-exports this crate behind the top-level `ai` feature.
 
@@ -108,9 +112,10 @@ let response = responses_model.completion(request).await?;
 
 Chat Completions 流以 `data: [DONE]` 结束；Responses 流没有 `[DONE]`，
 终态由 `response.completed / incomplete / failed` 事件携带。两形态事件枚举同名
-（`completion::streaming::StreamingChoice` / `responses_api::streaming::StreamingChoice`）：
-`Text(delta)` → `ToolCall { id, call_id, name, arguments }` →
-`ToolCallDelta { id, content }` → `Reasoning` → `Final(终态 usage)`。
+（`completion::streaming::StreamingChoice` / `responses_api::streaming::StreamingChoice`）
+但变体集不同——completion 形态 4 变体：`Text(delta)` →
+`ToolCall { id, call_id, name, arguments }` → `ToolCallDelta { id, content }` →
+`Final(终态 usage)`；Responses 形态多一个 `Reasoning { id, content }`（思考增量）。
 
 ```rust
 use futures::StreamExt;
@@ -178,7 +183,6 @@ pub enum NextAction {
     End,                    // terminate the flow
     GoTo(String),           // jump to a named task
     GoBack,                 // return to previous task
-    Wait(NextTaskAndWaitFor),
 }
 ```
 
@@ -226,8 +230,11 @@ let result = runner.run("session_123").await?;
 match result.status {
     ExecutionStatus::Completed       => {}
     ExecutionStatus::WaitingForInput => {
-        // …gather input, then continue:
-        // runner.continue_with_input("session_123", "user reply").await?;
+        // …gather input, write it back into the session, then run again:
+        //   let mut session = storage.load("session_123").await?;
+        //   session.context.set("input", "user reply").await;
+        //   storage.save(session).await?;
+        // runner.run("session_123").await?   // advances from the waiting task
     }
     _ => {}
 }
@@ -243,8 +250,10 @@ let value: Option<String> = ctx.get("key").await;
 // chat history（openai_compatible 内部消息格式，可直接喂 CompletionRequest::from_history）:
 ctx.add_user_message("Hello!".into()).await;
 ctx.add_assistant_message("Hi there!".into()).await;
+ctx.add_system_message("policy".into()).await;
 let history = ctx.get_messages().await;          // Vec<openai_compatible::types::Message>
 let last5 = ctx.get_last_messages(5).await;
+ctx.clear_chat_history().await;                  // 另有 remove(key) / set_sync(value)
 ```
 
 ### Session storage
@@ -263,9 +272,22 @@ let storage = Arc::new(PostgresSessionStorage::new(pool));
 ```rust
 use fusions::ai::graph_flow::FanOutTask;
 
-let fan_out = FanOutTask::new(vec![task1, task2, task3]);
+// id 打头，返回 Arc<Self>；with_prefix / with_next_action 在 Arc 上链式调用
+let fan_out = FanOutTask::new("fan_out_1", vec![task1, task2, task3])
+    .with_prefix("branch");   // 聚合键 = "<prefix>.<child_id>.<field>"
 // Each inner task runs concurrently; FanOutTask aggregates results.
 ```
+
+### Graph storage（可选静态图持久化）
+
+`GraphStorage` trait + `InMemoryGraphStorage`（`graph_flow::storage`）——按 id 存取
+静态 `Graph` 本体的注册表面；与会话态 `SessionStorage` 正交。
+
+### ExecutionStatus 补充变体
+
+`Paused { next_task_id, reason }`（挂起等待外部推进）与 `Error(String)`（流程内
+错误终态）——处理 `match result.status` 时 MUST 覆盖，别只写 Completed /
+WaitingForInput 两臂。
 
 ## Usage metering（`llm::metered`）
 
@@ -343,7 +365,8 @@ pub trait SpeechToText: Send + Sync {
     fn supports_batch(&self) -> bool { false }   // 做 fallback 用它判断，别 call-and-catch
     async fn transcribe_realtime(&self, uplink: SttUplinkStream, cfg: AudioStreamConfig)
         -> Result<SttEventStream, SpeechToTextError>;
-    // …
+    async fn transcribe_batch(&self, /* … */) -> Result<TranscriptionResult, SpeechToTextError>
+        { Err(SpeechToTextError::Unsupported) }   // 默认不支持；supports_batch() 先判
 }
 ```
 
@@ -410,18 +433,48 @@ STT 一样恒可用，不受 `audio` feature gate——那只门控 openai_compa
 | `minimax::MinimaxTts` | T2A V2 合成 + 声音复刻 | `POST /v1/t2a_v2?GroupId=…`（`stream=true` SSE，`data.audio` hex 块，末块 `extra_info`）；复刻两步：files/upload(purpose=voice_clone) → voice_clone（voice_id 调用方自定义）；**业务错误模式 = HTTP 200 + `base_resp.status_code != 0`**（1002 限流 / 1008 余额不足） |
 | `volcengine::DoubaoSpeech` | 豆包 V3 复刻 + 单向流式合成 | 单凭证 `X-Api-Key`；复刻 `POST /api/v3/tts/voice_clone`（base64 样本 + 调用方自定义 `custom_speaker_id`，试听走响应 `demo_audio`）；合成 `POST /api/v3/tts/unidirectional`（HTTP chunked **JSON 行流**，`data` base64，`code=20000000` 成功结束行）；复刻音色（ICL）须 `req_params.model` 显式指定 tts 系枚举 |
 
-错误面 `SpeechError` 与 STT 共用底座；构造形态统一 `new(credentials) →
-with_region/with_model/with_base_url` builder 链（`parse_dashscope_region`
-单点解析区域）。
+错误面 `SpeechError` 与 STT 共用底座。构造形态分两家：
+
+- **dashscope**（`QwenTts` / `QwenVoiceEnrollment`）：`new(credentials)` →
+  `with_region` / `with_model` / `with_base_url` builder 链
+  （`parse_dashscope_region` 单点解析区域）。
+- **minimax / volcengine**（`MinimaxTts` / `DoubaoSpeech`）：构造函数带业务参
+  ——`MinimaxTts::new(api_key, group_id)`、`DoubaoSpeech::new(api_key)`；
+  `with_base_url(api_key[, group_id], base_url)` 是**关联函数**（返回新实例，
+  非 builder）；**无 `with_region`**（两家端点不含区域档）。
+
+## Video generation（`video_generation`，`video` feature，default 开）
+
+异步任务型文生图到视频：`submit` 拿 request id，`check_status` 轮询。
+
+```rust
+use fusions::ai::video_generation::{
+    VideoGenerationProvider, ProviderRouter, VideoGenerationRequest,
+};
+
+pub trait VideoGenerationProvider: Send + Sync {
+    async fn submit(&self, req: VideoGenerationRequest) -> Result<String, _>;      // request id
+    async fn check_status(&self, request_id: &str) -> Result<VideoGenerationResponse, _>;
+}
+```
+
+- providers：`gitee::GiteeVideoProvider` / `openai::OpenAIVideoProvider` /
+  `siliconflow::SiliconFlowVideoProvider`；`VideoGenerationError { Http, Api, Serde, Other }`。
+- `ProviderRouter::new(default)` + `register(name, provider)` 多 provider 路由，
+  request id 是 **composite 形态 `"<provider-name>:<raw-id>"`**——`check_status`
+  按前缀路由回原 provider，消费方透传整串即可，MUST NOT 自行拆分。
+- 便捷轮询 `poll_until_ready(provider, request_id, interval_secs, max_attempts)`。
 
 ## Errors
 
 ```rust
+#[non_exhaustive]
 pub enum AiError {
     Custom(String),
     OpenAiCompat(#[from] OpenAiCompatError),
 }
 
+#[non_exhaustive]
 pub enum OpenAiCompatError {
     Http { status: u16, message: String },  // provider 非 2xx
     Transport(String),                      // 连接层（reqwest send 失败）
@@ -429,7 +482,11 @@ pub enum OpenAiCompatError {
     RequestBuild(String),                   // 请求构造
     Stream(String),                         // 流中途错误
 }
-// OpenAiCompatError::is_upstream_transient()：Transport / Http(5xx|429) → true
+
+impl AiError {
+    // 分级判据唯一真相源：OpenAiCompat 上游瞬态（Transport / Http(5xx|429)）→ true
+    pub fn is_upstream_transient(&self) -> bool;
+}
 ```
 
 `AiError -> DataError` is in `fusions::error` (feature `ai`)，映射分级判据的唯一
@@ -452,6 +509,12 @@ MUST NOT `#[derive(Debug)]`（`tracing::debug!(?config)` 会把明文密钥落�
   真实生效；`None` 用 transport 默认。
 - 流式 SSE 解析对不合规 provider 分块（空 tool_call 等）跳过并 `debug!` 记录，
   不 panic 流任务。
+- `LlmChatProvider::responses_complete` 默认实现回退 `chat_complete`—— Responses
+  形态是能力增量而非独立 trait 面。
+- `LlmProviderId::from_str_ci` 大小写不敏感解析（接受 `"qwen"` 等别名）。
+- 缓存命中计量：公开面是 `TokenUsage.cached_input_tokens` /
+  `completion::Usage.cached_input_tokens`；双方言判据（DeepSeek flat / OpenAI
+  嵌套取 max）单点收在 crate 内部 `pub(crate) fn cache_hit_input_tokens`。
 - `LlmProviderConfig::Qwen` 有 `base_url_override: Option<String>`
   （**结构体字面量必须补这个字段**）。它与 `DeepSeek { endpoint }` 性质不同：
   那些 vendor 本就支持自建 / 代理端点，endpoint 是凭证的一部分；dashscope 的端点由
@@ -467,9 +530,10 @@ MUST NOT `#[derive(Debug)]`（`tracing::debug!(?config)` 会把明文密钥落�
    tests only; long-running workflows need `PostgresSessionStorage`.
 3. **Keep Task `id()` stable and unique.** Edges and conditional routing
    reference IDs by string; renaming a task id silently breaks the DAG.
-4. **Treat `WaitForInput` like a checkpoint.** The runner stops there and
-   only `continue_with_input(...)` advances — your handler is what
-   bridges the external prompt back into the flow.
+4. **Treat `WaitForInput` like a checkpoint.** The runner stops there;
+   write the gathered input back into the session (storage → `ctx.set` →
+   save) and call `run(session_id)` again to advance — your handler is
+   what bridges the external prompt back into the flow.
 5. **模型工厂按形态选方法**：`completion_model` = Chat Completions（Moonshot
    等 chat-only 端点直接可用）；Responses 面用 `responses_model`——Qwen 关思考
    `reasoning.effort="none"`，DeepSeek 留 Chat Completions
@@ -484,6 +548,8 @@ MUST NOT `#[derive(Debug)]`（`tracing::debug!(?config)` 会把明文密钥落�
 - `crates/fusion-ai/src/llm/metered.rs` — `MeteredLlmProvider`, `AiUsageCtx/Event/Sink`
 - `crates/fusion-ai/src/llm/usage_batch.rs` — `spawn_usage_batch_writer`, `UsageMetrics`, `BatchSink`
 - `crates/fusion-ai/src/speech_to_text/mod.rs` — `SpeechToText` trait、`SttUplink`、`AudioStreamConfig`
+- `crates/fusion-ai/src/video_generation/` — 视频生成（trait / `ProviderRouter` / gitee·openai·siliconflow providers）
+- `crates/fusion-ai/src/providers/dashscope/image_generation.rs` — qwen-image 异步任务文生图（`DashScopeImageGeneration`）
 - `crates/fusion-ai/src/providers/dashscope/fun_asr.rs` — Fun-ASR 实时 STT 实装
 - `crates/fusion-ai/src/providers/{dashscope,minimax,volcengine}/` — TTS / 声纹注册（`qwen_tts.rs` / `voice_enrollment.rs` / `minimax/tts.rs` / `volcengine/speech.rs`）
 - `crates/fusion-ai/src/providers/speech/mod.rs` — 语音公共底座（`SseDataParser` / `AudioContainer` / `SpeechError`）

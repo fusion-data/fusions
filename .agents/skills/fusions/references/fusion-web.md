@@ -10,7 +10,8 @@ Axum-based HTTP layer: Router, middleware, extractors, `WebError`,
 
 ```rust
 use fusions::web::{
-    Router, WebError, WebResult, WebServerBuilder,
+    Router, WebError, WebResult,
+    server::WebServerBuilder,               // server 子模块，不在 crate 根
     config::WebConfig,
     extract::JsonOrForm,
     middleware::WebAuth,
@@ -149,13 +150,24 @@ async fn search_users(
 `access_token` cookie, or an `access_token` query parameter, decrypts the
 JWE, and inserts the decoded `Ctx` into request extensions.
 
+Path filtering is **fail-closed — both lists reject, neither exempts**
+（求值顺序 = includes → excludes）:
+
+1. `includes`（空 = 所有路径都进鉴权）：非空时，仅前缀命中 includes 的
+   路径进入鉴权，其余路径**直接 401**（不是匿名放行）。
+2. `excludes`：前缀命中的路径**直接 401**——即使同时命中 includes
+   （不是豁免放行）。
+
+公开 / 匿名端点 MUST NOT 指望 excludes 放行：把公开路由挂到不套
+WebAuth 的 Router（或另一条 merge 分支）上。
+
 ```rust
 use fusions::web::middleware::WebAuth;
 
 let auth = WebAuth::default()
-    .with_includes(vec!["/api".into()])                       // protect these prefixes
-    .with_excludes(vec!["/api/public".into(), "/api/health".into()])
-    .with_api_base_url("https://auth.example.com")            // remote validation (optional)
+    .with_includes(vec!["/api".into()])           // 仅这些前缀进入鉴权；其余 401
+    .with_excludes(vec!["/api/internal".into()])  // 这些前缀直接 401（拒绝，非豁免）
+    .with_api_base_url("https://auth.example.com") // remote validation (optional)
     .into_layer();
 ```
 
@@ -174,11 +186,19 @@ use fusions::web::middleware::RateLimiter;   // middleware 是 pub mod，crate �
 let limiter = RateLimiter::per_ip(20, 60)
     .with_key_extractor(Arc::new(|req| {
         // 任意维度键：账号 id、API key、租户……默认 IP 提取器见下
-        key_from(req)
+        key_from(req)                        // RateLimitKeyFn = Arc<dyn Fn(&Request) -> String>
     }))
     .into_layer();
 
 let router = Router::new().route("/login", post(login)).layer(limiter);
+```
+
+另有 `RateLimiter::per_key(burst, per_minute)`：handler 侧 `check(&key)`
+显式传键形态，**MUST NOT 用于 `into_layer`**（无提取器可调）：
+
+```rust
+let limiter = RateLimiter::per_key(5, 10);   // 不 into_layer，直接持有着
+if !limiter.check(&format!("login:{account_id}")) { /* 超限 → 429 */ }
 ```
 
 - **默认 key 提取器（IP）**：代理 `X-Forwarded-For` 首段 → `X-Real-IP` →
@@ -208,6 +228,11 @@ Other helpers in `fusions::web`:
 - `extract_ctx(parts, security_setting) -> Result<Ctx, WebError>` —
   full one-shot: token → JWE decrypt → `Ctx`.
 - `opt_to_web_result(opt)` — `Option<T>` → `WebResult<T>` (404 on `None`).
+- `unauthorized_app_error(msg)` — ready-made `(StatusCode, Json<WebError>)`
+  401 tuple for middleware-style handlers.
+- `ok_json!()` — no-arg form returns `Ok(Json(()))`.
+- `middleware::web_error_to_response(e, status)` — `WebError` → axum
+  `Response`（旧名 `web_error_2_body` 已 `#[deprecated]`）。
 
 ### Common Tower layers
 
@@ -291,7 +316,7 @@ shutdown receiver. The bind address comes from `fusion.web.server_addr`
 in TOML — there is **no `with_addr` setter**.
 
 ```rust
-use fusions::web::WebServerBuilder;
+use fusions::web::server::WebServerBuilder;
 
 // Minimal — serve() 阻塞跑服务循环直到关机，不是「构建后返回」
 WebServerBuilder::new(router).serve().await?;
@@ -304,7 +329,9 @@ WebServerBuilder::new(router)
 ```
 
 `serve()`（旧名 `build()` 已 `#[deprecated]`）要求全局 `Application` 已初始化
-（先 `Application::builder()...run()`），读取 `[fusion.web]` 配置；`enable_remote_addr`
+（先 `Application::builder()...run()`），读取 `[fusion.web]` 配置——除了读配置，还会向
+全局 config registry **prepend 默认配置源**（`resources/default.toml`，应用后加的
+配置源优先级仍更高）；`enable_remote_addr`
 adds `ConnectInfo<SocketAddr>` to handlers via `into_make_service_with_connect_info`.
 
 ## Configuration
@@ -330,6 +357,8 @@ enable_remote_addr = true
 
 - `crates/fusion-web/src/server.rs` — `WebServerBuilder`
 - `crates/fusion-web/src/middleware/web_auth.rs` — `WebAuth`
+- `crates/fusion-web/src/middleware/rate_limit.rs` — `RateLimiter`
+- `crates/fusion-web/src/middleware/utils.rs` — `web_error_to_response`
 - `crates/fusion-web/src/util.rs` — `ok_json!` macro, `ok_id`/`ok_uuid`/`ok_ulid`, `extract_ctx`, `extensions_2_ctx`
 - `crates/fusion-web/src/error.rs` — `WebError`
 - `crates/fusion-web/src/extract.rs` — `JsonOrForm`

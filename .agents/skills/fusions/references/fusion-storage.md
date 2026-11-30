@@ -30,8 +30,10 @@ use fusion_storage::{build_operator, StorageConfig};
 panic）。云后端一律显式启用；`fs` 收进 default 使最小接入与单测可用。
 
 OSS 固定使用 V4 签名（opendal 0.59 适配层覆盖 HTTP 与 native presign）；`region`
-显式配置优先，缺省从标准 OSS endpoint 推导，自定义 endpoint 必须显式配置。
-reqsign 生成的空 `AdditionalHeaders=` 必须省略（OSS x-oss-ec `0002-00000209`）。
+显式配置优先，缺省从标准 OSS endpoint 推导（剥 `-internal` 后缀），自定义 endpoint
+必须显式配置。OSS 另支持 `presign_endpoint` 透传（presign 流量与 API 流量分端点
+的场景）。reqsign 生成的空 `AdditionalHeaders=` 必须省略（OSS x-oss-ec
+`0002-00000209`）。
 
 `cos` 字段映射（`StorageConfig` 结构零变更——通用 AK/SK 字段按腾讯语义映射）：
 `access_key` → COS `secret_id`、`secret_key` → COS `secret_key`；上游无
@@ -44,6 +46,9 @@ reqsign 生成的空 `AdditionalHeaders=` 必须省略（OSS x-oss-ec `0002-0000
 let config = StorageConfig::new("oss");   // backend 名；其余字段按消费方配置填
 let operator: opendal::Operator = build_operator(&config).map_err(|e| ...)?;
 ```
+
+fs 后端写入是**两阶段原子写**（tempfile 落 `root/.fusion-tmp` 后 rename 到目标
+key）——并发同 key 双写不会留下半截文件。
 
 ## 预签名 URL（两形态自动分流）
 

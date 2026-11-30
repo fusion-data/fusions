@@ -4,8 +4,8 @@ Durable workflow 框架（聚合 crate + 四个子 crate）。业务系统依赖
 聚合包经 features 选择性引入，不直接依赖子 crate。
 
 > Open this file when working on workflow 定义校验 / 推进决策 / 事务内编排 /
-> outbox·timer worker。本仓（hetu-xueji）当前**未接线** hetuflow——需要时参照
-> hetuos 补 path deps。
+> outbox·timer worker。hetuflow 五 crate 是本 workspace member；消费方应用以
+> path / git / submodule 依赖聚合包 `hetuflow`。
 
 ## Import Boundary
 
@@ -49,9 +49,13 @@ WorkflowStore / PgWorkflowStore                  // 跑在 caller 的 DbxPostgre
 WorkflowService::{start, signal, resubmit, fire_timer, on_notification_delivered, …}
   // 方法签名一律收 &DbxPostgres——事务边界归调用方（TxnRunner port）
 CallbackRegistry::new().register(Arc<dyn BusinessCallbackHandler>)?
-OutboxDispatcher::new(runner, dispatcher, config).run_forever()   // 或 run_once
+OutboxDispatcher::new(runner, notifications, service, registry, config).run_forever()  // 或 run_once
 TimerPoller::new(runner, service, config).run_forever()
 ```
+
+> `lint_definition`（软提示，`LintFinding`）、`guard_eval`（CEL 守卫求值）、
+> `replay`（事件折叠重放）经 `hetuflow::runtime::` 路径取用——**不在聚合 prelude**
+> （prelude 的 runtime 面只导 5 个决策 / 校验函数）。
 
 要点：
 

@@ -40,9 +40,9 @@ use fusions::common::ahash::{HashMap, HashSet};  // 高性能 HashMap
 | `with-db`        | sqlx（不含 sea-query）|
 | `with-wasm`      | WASM 兼容                    |
 
-> `SensitiveString` 不 impl `sea_query::Value` / `Nullable`。`with-db` 下它仍有
-> sqlx 的 `Type` / `Decode`（能从 `FromRow` 读出），但**没有 `Encode`** ——
-> 写库时 MUST 自己取 `as_str()` / `AsUnderlying::as_underlying()` 再 `bind`。
+> `with-db` 下 `SensitiveString` 有 sqlx 的 `Type` / `Decode`（能从 `FromRow`
+> 读出），但**没有 `Encode`** —— 写库时 MUST 自己取
+> `as_str()` / `AsUnderlying::as_underlying()` 再 `bind`。
 
 ## Core Types
 
@@ -52,13 +52,12 @@ use fusions::common::ahash::{HashMap, HashSet};  // 高性能 HashMap
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     FailToB64uDecode(String),
+    B64uDecodedNotUtf8(String),
     DateFailParse(String),
     KeyFail,
     PwdNotMatching,
     MissingEnv(String),
     WrongFormat(String),
-    FailedToSetEnv(String, String, String),
-    FailedToRemoveEnv(String, String),
 }
 
 // 内置 From
@@ -66,6 +65,9 @@ impl From<chrono::ParseError> for Error { /* DateFailParse */ }
 
 pub type Result<T> = core::result::Result<T, Error>;
 ```
+
+> `env::set_env` / `remove_env`（Rust 2024 `set_var` 是 unsafe，两函数带 `# Safety`
+> 前提文档）现返回恒 `Ok` 的 `Result`——旧 `FailedTo*Env` 变体已删。
 
 > 业务错误模型 `DataError` 见 [fusions reference](fusions.md#error-模型)。
 > `From<fusion_common::Error> for DataError` 在 `fusions::error` 实现。
@@ -113,7 +115,7 @@ payload.set_string("scope_id", "scope_abc");   // any other custom string claim
 payload.set_i64("level", 3);                   // any other custom int claim
 payload.set_expires_at(expire_time);           // sets `exp` from UTC datetime
 
-let ctx = Ctx::try_new(payload, Some(now_offset()), None /* trace_id */)?;
+let ctx = Ctx::try_new(payload, Some(now_offset()), None /* req_id */)?;
 
 // Convenience builders for system code:
 let ctx = Ctx::new_root();          // a "root" actor (no real principal)
@@ -170,8 +172,12 @@ ok_json!(WrapperResult { data: users })
 ```rust
 use fusions::common::model::SensitiveString;
 
-let secret = SensitiveString::new("password123");
-println!("{}", secret);  // 输出: [REDACTED]
+// 三参 new：原文 + 掩码长度 + 掩码字符
+let secret = SensitiveString::new("password123", 4, '*');
+// 单参便捷形态走 From<&str>（默认掩后半长度、字符 '*'）
+let secret2: SensitiveString = "13800002048".into();
+
+println!("{}", secret2);  // 输出掩码串，如 "138****2048"——不是 [REDACTED]
 ```
 
 ## Other Modules
@@ -180,8 +186,9 @@ println!("{}", secret);  // 输出: [REDACTED]
 | --------- | ----------------------------------- |
 | `uuid`    | UUID base64 编码/解析               |
 | `digest`  | HMAC/SHA 哈希                       |
-| `env`     | 环境变量工具                        |
-| `helper`  | serde 默认值函数                    |
+| `env`     | 环境变量工具（set/remove 恒 Ok）    |
+| `serde`   | serde 默认值函数（`deser_default_true` / `deser_default_false`） |
+| `string`  | `repeat_str` / `random_string` / u8↔str serde 助手 |
 | `regex`   | Regex 模式                          |
 | `runtime` | WASM vs native 检测                 |
 | `process` | 进程信息                            |
