@@ -136,7 +136,9 @@ CJK MUST 计入 alnum（`str.isalnum()` 对中文返回 True），否则中文�
   - 检查相对链接、`#anchor` 章节锚点、反引号 `ADR-NNNN` 引用
   - 反引号 `.md` 引用单列 CANDIDATE 档，不与真正的硬失败混在一起拖垮 gate
   - 历史留档（DOC_GOV_HISTORICAL_PREFIXES）跳过两类反引号校验与 `#anchor` 校验，
-    但仍校验链接文件存在性——留档里的锚点指向写就当时的目标结构，目标改名不使留档出错
+    链接目标不存在的「路径变迁」（真相源整体迁址类）降级为 HIST 通报不计 broken——
+    留档冻结 MUST NOT 改写（修它等于篡改历史快照），迁址不属「写错了」；留档里的
+    锚点指向写就当时的目标结构，目标改名不使留档出错
   - 主流程每次运行前跑一遍 self-test：slug 规则一旦写错，结论就不可信——不是漏报
     就是一屏假阳性，两者都比没有 gate 更糟。自检失败 MUST 阻断，MUST NOT 降级为警告
   - 不发起 http(s) 请求（不验外网链接）
@@ -664,6 +666,7 @@ def main() -> int:
         return 2
 
     broken: list[tuple[str, str]] = []
+    hist_stale: list[tuple[str, str]] = []
     candidates: list[tuple[str, str]] = []
     allowlist_entries = _load_candidate_allowlist_entries()
     allowlist = {e["pair"] for e in allowlist_entries}
@@ -677,11 +680,17 @@ def main() -> int:
             if target is None:
                 continue
             if not target.exists():
-                broken.append((str(md), url))
+                # 历史留档的路径变迁（真相源整体迁址类）降级为 HIST 通报：留档冻结
+                # MUST NOT 改写（修它等于篡改历史快照），而迁址不属「写错了」——
+                # 可见性保留（供人工核对新址），不计 broken、不影响退出码。
+                if _is_historical(md):
+                    hist_stale.append((str(md), url))
+                else:
+                    broken.append((str(md), url))
                 continue
             # 历史留档跳过锚点校验：其中的锚点指向的是**写就当时**的目标文档结构，
             # 目标标题后来改名并不使这份留档出错——修它等于篡改历史快照，不修又会
-            # 永久红着。文件存在性仍照常校验（那是真实的可达性）。
+            # 永久红着。
             if (ANCHOR_CHECK and anchor and target.suffix == ".md"
                     and target.is_file() and not _in_docsite(target)
                     and not _is_historical(md)
@@ -709,6 +718,13 @@ def main() -> int:
         exit_code = 1
     else:
         print(f"All links & ADR references OK across {len(files)} markdown files.")
+
+    if hist_stale:
+        print(f"\n历史留档路径变迁（留档冻结 MUST NOT 改写——迁址非写错，不计 broken、"
+              f"不影响退出码；供人工核对新址）：")
+        for src, url in hist_stale:
+            print(f"HIST  {src}  →  {url}")
+        print(f"Total hist-stale: {len(hist_stale)}")
 
     if candidates:
         print(f"\n候选待核实引用（不计入 broken、不影响退出码，需人工判断是否为过期引用 / "
