@@ -22,6 +22,7 @@
 | [react-native-ios.md](./react-native-ios.md) | React Native + Hermes + Metro + Xcode（iOS 壳） | frontend-conventions（全册）· SPECIFICATION §13.1 |
 | [harmonyos-arkts.md](./harmonyos-arkts.md) | HarmonyOS + ArkTS + hvigor + napi + DevEco Testing Hypium | frontend-conventions（全册）· SPECIFICATION §13.1 |
 | [wechat-miniprogram-skyline.md](./wechat-miniprogram-skyline.md) | 微信小程序原生（skyline 渲染 + glass-easel + TypeScript 无框架，开发者工具内置编译） | frontend-conventions（全册）· SPECIFICATION §13.1 |
+| [uni-app-x.md](./uni-app-x.md) | uni-app x（uvue / UTS + HBuilderX 编译链，小程序端目标微信） | frontend-conventions（全册）· SPECIFICATION §13.1 · naming-conventions §10 · i18n-conventions §5 / §8 |
 | [vue3-opentiny.md](./vue3-opentiny.md) | Vue 3 + OpenTiny TinyVue + Vite | frontend-conventions（全册）· naming-conventions §10 · i18n-conventions §5 / §8 |
 
 前三个是 `references/` 各分册的**默认基线栈**——分册中出现的具体类型、API 与协议名均来自它们。使用其它技术栈的项目 MUST 按 §2 建立自己的适配层。
