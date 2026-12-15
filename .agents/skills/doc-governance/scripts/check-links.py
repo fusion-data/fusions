@@ -36,12 +36,14 @@ PEP 723 自包含脚本，零第三方依赖——门禁不该因为装不上包
 
   DOC_GOV_INCLUDE
       自定义 INCLUDE 正则（分号 `;` 分隔多模式 — 不可用 `|`，避免与正则 alternation 冲突）。
-      设置后**完全替换**默认 INCLUDE。
+      设置后**完全替换**默认 INCLUDE。模式对 POSIX 形态的相对路径匹配，故覆盖模式
+      也用 `/`（不是 `\\`）书写。
       示例：`'^docs/.*\\.md$;^(CLAUDE|README|AGENTS)\\.md$'`
 
   DOC_GOV_INCLUDE_EXTRA
-      在默认 INCLUDE 之上**追加**模式（分号 `;` 分隔）。与 DOC_GOV_INCLUDE 互斥；
-      设置 DOC_GOV_INCLUDE 时本变量被忽略。
+      在默认 INCLUDE 之上**追加**模式（分号 `;` 分隔），同样按 POSIX 形态的相对
+      路径匹配、用 `/` 书写。与 DOC_GOV_INCLUDE 互斥；设置 DOC_GOV_INCLUDE 时
+      本变量被忽略。
 
   DOC_GOV_SKIP_DIRS
       自定义跳过目录（逗号 `,` 分隔）。设置后**完全替换**默认 SKIP_DIRS。
@@ -95,6 +97,21 @@ PEP 723 自包含脚本，零第三方依赖——门禁不该因为装不上包
       的条目（引用已消失，或目标已落地、豁免变多余）会以 `STALE` 报出提醒回删（非阻断），
       并给出「数据行 + 随行注释」的行号区间——只删数据行留孤儿注释的话，注释无
       (src, token) 键，任何机制都看不见它。
+
+跨平台（Windows / POSIX）：
+  - 仓库相对路径的字符串形态一律为 POSIX（`Path.as_posix()`，`/` 分隔）——INCLUDE
+    匹配、历史留档前缀判定、输出行、CANDIDATE 白名单键与 consumed 集共用同一形态，
+    故各平台输出逐字节一致、白名单跨平台通用（白名单里已粘贴的反斜杠形态也会归一）。
+  - INCLUDE 模式对 POSIX 形态的相对路径匹配（保持 `/` 书写），故 DOC_GOV_INCLUDE /
+    DOC_GOV_INCLUDE_EXTRA 的覆盖与追加模式也用 `/`。
+  - 未物化 git symlink 存根穿透：`core.symlinks=false` 的检出（Git for Windows 缺省）
+    会把 symlink 条目（mode 120000）物化成「内容为目标路径的小普通文件」。文件系统
+    探测遇到「普通文件 ∧ 体积 ≤ 4 KiB ∧ 内容为单行相对路径（非绝对、无盘符、无 NUL）
+    ∧ 以该文件所在目录为基准的目标实存」的路径段时，视其为存根并把该前缀替换为解析
+    到的目标继续（链上限 16 防环）；链接目标解析（含末段，如文件型 symlink 的锚点
+    读取）、反引号本地路径存在性与 ADR 目录探测走该穿透。该穿透只作用于文件系统探测；
+    扫描源遍历（iter_md_files）与目标索引（_target_index）不穿透存根目录——存根目录
+    不作为扫描源，与 POSIX 上 os.walk 不下钻 symlink 目录保持同一语义。
 
 除 markdown `[text](path)` 链接外，额外做两类反引号纯文本引用校验，二者严重性不同：
 
@@ -150,6 +167,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import sys
 import urllib.parse
 from pathlib import Path
@@ -198,6 +216,19 @@ DEFAULT_HISTORICAL_PREFIXES: set[str] = {
     "docs/exec-plans/archived",
 }
 
+STUB_MAX_BYTES = 4096
+STUB_CHAIN_LIMIT = 16
+
+
+def rel_posix(path: Path | str) -> str:
+    """仓库相对路径的规范字符串形态 = POSIX（`/` 分隔），跨平台同源。
+
+    字符串输入先容忍反斜杠形态（Windows 粘贴 / 手写的白名单键）再归一。
+    """
+    if isinstance(path, str):
+        path = path.replace("\\", "/")
+    return Path(path).as_posix()
+
 
 def _compile_patterns(parts: list[str]) -> list[re.Pattern[str]]:
     return [re.compile(p.strip()) for p in parts if p.strip()]
@@ -234,7 +265,7 @@ SITE_AUTOSKIP = os.environ.get("DOC_GOV_NO_SITE_AUTOSKIP", "").strip() not in ("
 VERBOSE = os.environ.get("DOC_GOV_VERBOSE", "").strip() in ("1", "true", "yes")
 ADR_DIR = os.environ.get("DOC_GOV_ADR_DIR", "docs/adr").strip() or "docs/adr"
 HISTORICAL_PREFIXES = {
-    p.rstrip("/")
+    rel_posix(p).rstrip("/")
     for p in _load_set_env(
         "DOC_GOV_HISTORICAL_PREFIXES", "DOC_GOV_HISTORICAL_PREFIXES_EXTRA", DEFAULT_HISTORICAL_PREFIXES
     )
@@ -309,7 +340,7 @@ def _is_docsite(dir_path: Path) -> bool:
 
 
 def _is_historical(md: Path) -> bool:
-    s = str(md)
+    s = rel_posix(md)
     return any(s == p or s.startswith(p + "/") for p in HISTORICAL_PREFIXES)
 
 
@@ -335,7 +366,7 @@ def iter_md_files() -> Iterable[Path]:
             if not fn.endswith(".md"):
                 continue
             p = (Path(dirpath) / fn).relative_to(ROOT)
-            ps = str(p)
+            ps = rel_posix(p)
             if any(pat.match(ps) for pat in INCLUDE_PATTERNS):
                 yield p
 
@@ -362,11 +393,101 @@ def extract_links(md: Path) -> list[str]:
     return [m.group(2).strip() for m in LINK_RE.finditer(_link_visible_text(text))]
 
 
+def _symlink_stub_target(stub: Path) -> Path | None:
+    """未物化 git symlink 存根 → 目标路径；非存根形态返回 None。
+
+    判定 = 普通文件（非目录 / 非真 symlink）∧ 体积 ≤ 4 KiB ∧ 内容为单行相对路径
+    （非绝对、无盘符、无 NUL）∧ 以存根所在目录为基准的目标实存。
+    """
+    try:
+        st = os.lstat(stub)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size > STUB_MAX_BYTES:
+        return None
+    try:
+        with open(stub, "rb") as fh:
+            raw = fh.read(STUB_MAX_BYTES + 1)
+    except OSError:
+        return None
+    if len(raw) > STUB_MAX_BYTES or b"\x00" in raw:
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    body = text.rstrip("\r\n")
+    if (not body or "\n" in body or "\r" in body
+            or body.startswith(("/", "\\"))
+            or re.match(r"^[A-Za-z]:", body) is not None):
+        return None
+    target = Path(os.path.normpath(os.fspath(stub.parent / body)))
+    try:
+        if not os.path.exists(target):
+            return None
+    except (OSError, ValueError):
+        return None
+    return target
+
+
+def through_symlink_stubs(path: Path) -> Path:
+    """穿透路径中的未物化 git symlink 存根（自左向右逐段，含末段）。
+
+    找到一个存根段就把该前缀替换为解析到的目标后重新扫描，最多替换
+    `STUB_CHAIN_LIMIT` 次防环；未发生穿透时原样返回传入对象。
+    """
+    cur = path
+    changed = False
+    for _ in range(STUB_CHAIN_LIMIT):
+        parts = cur.parts
+        if not parts:
+            break
+        if cur.is_absolute():
+            prefix = Path(cur.anchor)
+            start = 1
+        else:
+            prefix = Path()
+            start = 0
+        replaced = False
+        for idx in range(start, len(parts)):
+            prefix = prefix / parts[idx]
+            try:
+                st = os.lstat(prefix)
+            except OSError:
+                break  # 该段不存在，更深的段不可能有存根
+            if not stat.S_ISREG(st.st_mode):
+                continue  # 目录 / 真 symlink / 其它——继续向下看
+            target = _symlink_stub_target(prefix)
+            if target is None:
+                return path if not changed else cur
+            nxt = target
+            for rest in parts[idx + 1:]:
+                nxt = nxt / rest
+            nxt = Path(os.path.normpath(os.fspath(nxt)))
+            if nxt == cur:
+                return cur  # 自指存根：不再推进
+            cur = nxt
+            replaced = True
+            changed = True
+            break
+        if not replaced:
+            return path if not changed else cur
+    return cur
+
+
+def _resolve_target_path(path: Path) -> Path:
+    try:
+        resolved = path.resolve(strict=False)
+    except Exception:
+        resolved = path
+    return through_symlink_stubs(resolved)
+
+
 def resolve_target(src: Path, url: str) -> tuple[Path | None, str]:
     """→ (目标绝对路径, anchor)。外链与非文件协议返回 (None, "")。
 
     纯 `#anchor` 解析为**源文件自身**——同文件锚点一样会因标题改名而失效，
-    不校验就是漏报。
+    不校验就是漏报。返回前对整条路径穿透未物化 symlink 存根（含末段）。
     """
     if url.startswith(("http://", "https://", "mailto:", "tel:", "data:")):
         return None, ""
@@ -376,16 +497,13 @@ def resolve_target(src: Path, url: str) -> tuple[Path | None, str]:
     anchor = urllib.parse.unquote(anchor.split("?", 1)[0]) if anchor else ""
     path = path.split("?", 1)[0]
     if not path:
-        return (ROOT / src).resolve(strict=False), anchor
+        return _resolve_target_path(ROOT / src), anchor
     path = urllib.parse.unquote(path)
     if path.startswith("/"):
         target = ROOT / path.lstrip("/")
     else:
         target = (ROOT / src).parent / path
-    try:
-        return target.resolve(strict=False), anchor
-    except Exception:
-        return target, anchor
+    return _resolve_target_path(target), anchor
 
 
 _DOCSITE_CACHE: dict[Path, bool] = {}
@@ -480,7 +598,7 @@ def resolve_md_token(src: Path, token: str) -> bool:
     if "/" in token:
         for base in (ROOT, (ROOT / src).parent):
             try:
-                if (base / token).resolve(strict=False).exists():
+                if _resolve_target_path(base / token).exists():
                     return True
             except Exception:
                 continue
@@ -489,7 +607,7 @@ def resolve_md_token(src: Path, token: str) -> bool:
 
 
 def resolve_adr_token(num: str) -> bool:
-    adr_dir = ROOT / ADR_DIR
+    adr_dir = through_symlink_stubs(ROOT / ADR_DIR)
     if not adr_dir.is_dir():
         return False
     prefix = f"{num}-"
@@ -519,7 +637,7 @@ def _parse_allowlist_lines(lines: list[str]) -> list[dict]:
             continue
         m = _ALLOWLIST_LINE_RE.match(line)
         if m:
-            cur = {"line": no, "pair": (m.group(1), m.group(2)), "comments": []}
+            cur = {"line": no, "pair": (rel_posix(m.group(1)), m.group(2)), "comments": []}
             entries.append(cur)
     return entries
 
@@ -556,6 +674,9 @@ def self_test() -> int:
     CJK 被当作非 alnum 删掉。
     """
     import tempfile
+
+    global ROOT, INCLUDE_PATTERNS, HISTORICAL_PREFIXES, ADR_DIR
+    global _BASENAME_INDEX, _MD_PATH_INDEX
 
     fails = 0
 
@@ -618,6 +739,111 @@ def self_test() -> int:
     expect(wl_entries[1]["line"] == 6 and wl_entries[1]["pair"] == ("b.md", "y.md")
            and wl_entries[1]["comments"] == [7, 8], "多行注释归属错（无主注释被误吞）")
 
+    # 跨平台路径字符串约定：仓库相对路径一律 POSIX 形态（Windows 下 str(Path) 是
+    # 反斜杠，带 `/` 的 INCLUDE 模式与历史留档前缀比较会全部失配）。
+    default_inc = _compile_patterns(DEFAULT_INCLUDE_PATTERNS)
+    expect(any(pat.match(rel_posix(Path("docs") / "a" / "b.md")) for pat in default_inc),
+           "INCLUDE 匹配未使用 POSIX 路径形态")
+    old_hist = HISTORICAL_PREFIXES
+    HISTORICAL_PREFIXES = set(DEFAULT_HISTORICAL_PREFIXES)
+    try:
+        expect(_is_historical(Path("docs") / "exec-plans" / "archived" / "x.md"),
+               "历史留档判定未按 POSIX 路径形态比较前缀")
+    finally:
+        HISTORICAL_PREFIXES = old_hist
+
+    # 白名单 src 归一为 POSIX 形态（容忍反斜杠粘贴形态），且与 main() 同一 helper。
+    wl_norm = _parse_allowlist_lines([r"docs\a\b.md  →  `x.md`"])
+    expect(len(wl_norm) == 1 and wl_norm[0]["pair"] == ("docs/a/b.md", "x.md"),
+           "白名单 src 未归一为 POSIX 形态（反斜杠形态未容忍）")
+    expect(len(wl_norm) == 1 and wl_norm[0]["pair"][0]
+           == rel_posix(Path("docs") / "a" / "b.md"),
+           "白名单键与 main() 源文件键未共用同一 POSIX helper")
+
+    # 未物化 git symlink 存根穿透 + INCLUDE / 历史留档 / 白名单 / 三类接入点集成。
+    old_root = ROOT
+    old_include = INCLUDE_PATTERNS
+    old_adr_dir = ADR_DIR
+    old_basename_index, old_md_path_index = _BASENAME_INDEX, _MD_PATH_INDEX
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "docs" / "a").mkdir(parents=True)
+            (root / "docs" / "a" / "b.md").write_text("# b\n", encoding="utf-8")
+            (root / "docs" / "src.md").write_text("# src\n", encoding="utf-8")
+            (root / "real").mkdir()
+            (root / "real" / "SPECIFICATION.md").write_text("# spec\n", encoding="utf-8")
+            (root / "real" / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+            (root / "link").write_text("real", encoding="utf-8")
+            (root / "nested").mkdir()
+            (root / "nested" / "link2").write_text("../real", encoding="utf-8")
+            (root / "plain.txt").write_text("hello world", encoding="utf-8")
+            (root / "loop").write_text("loop", encoding="utf-8")
+            (root / "dangling").write_text("no-such-target", encoding="utf-8")
+            (root / "absstub").write_text(str(root / "real"), encoding="utf-8")
+            (root / "file-stub.md").write_text("real/SPECIFICATION.md", encoding="utf-8")
+            (root / "real-adr").mkdir()
+            (root / "real-adr" / "0001-demo.md").write_text("# adr\n", encoding="utf-8")
+            (root / "docs" / "adr").write_text("../real-adr", encoding="utf-8")
+
+            ROOT = root
+            INCLUDE_PATTERNS = _compile_patterns(DEFAULT_INCLUDE_PATTERNS)
+            HISTORICAL_PREFIXES = set(DEFAULT_HISTORICAL_PREFIXES)
+            ADR_DIR = "docs/adr"
+            _BASENAME_INDEX = None
+            _MD_PATH_INDEX = None
+
+            scanned = [rel_posix(p) for p in iter_md_files()]
+            expect("docs/a/b.md" in scanned,
+                   "iter_md_files 的 INCLUDE 匹配未使用 POSIX 路径形态")
+
+            through = root / "link" / "SPECIFICATION.md"
+            resolved = through_symlink_stubs(through)
+            expect(resolved.exists()
+                   and resolved.read_text(encoding="utf-8") == "# spec\n",
+                   "存根穿透：link/SPECIFICATION.md 应可读且内容正确")
+            nested = through_symlink_stubs(root / "nested" / "link2" / "SPECIFICATION.md")
+            expect(nested.exists() and nested.read_text(encoding="utf-8") == "# spec\n",
+                   "存根穿透：嵌套存根须同样穿透")
+            expect(not through_symlink_stubs(root / "plain.txt" / "x.md").exists(),
+                   "存根判定：内容非路径的小文件不得被当成存根")
+            expect(not through_symlink_stubs(root / "link" / "missing.md").exists(),
+                   "存根穿透：目标不存在的子路径仍须不存在")
+            alive = root / "real" / "SPECIFICATION.md"
+            expect(through_symlink_stubs(alive) is alive,
+                   "存根穿透：无存根路径须原样返回")
+            expect(not through_symlink_stubs(root / "loop" / "x.md").exists(),
+                   "自指存根 loop 不得死循环")
+            expect(not through_symlink_stubs(root / "absstub" / "SPECIFICATION.md").exists(),
+                   "存根判定：绝对路径内容不得当存根")
+            expect(not through_symlink_stubs(root / "dangling" / "x.md").exists(),
+                   "存根判定：目标不存在的存根不得穿透")
+            file_stub_target = through_symlink_stubs(root / "file-stub.md")
+            expect(file_stub_target == (root / "real" / "SPECIFICATION.md"),
+                   "存根穿透：末段文件型 symlink 存根须穿透到真实文件")
+
+            target, _anchor = resolve_target(
+                Path("docs/src.md"), "../link/SPECIFICATION.md"
+            )
+            expect(target is not None and target.exists()
+                   and target.read_text(encoding="utf-8") == "# spec\n",
+                   "resolve_target 返回前未穿透 symlink 存根（含末段）")
+            ftarget, _anchor = resolve_target(Path("docs/src.md"), "../file-stub.md")
+            expect(ftarget is not None and ftarget.is_file()
+                   and ftarget.read_text(encoding="utf-8") == "# spec\n",
+                   "resolve_target 末段文件型 symlink 存根未穿透")
+            expect(resolve_md_token(Path("docs/src.md"), "link/SPECIFICATION.md"),
+                   "resolve_md_token 未穿透 symlink 存根目录")
+            expect(resolve_adr_token("0001"),
+                   "resolve_adr_token 未穿透 symlink 存根 ADR 目录")
+    finally:
+        ROOT = old_root
+        INCLUDE_PATTERNS = old_include
+        HISTORICAL_PREFIXES = old_hist
+        ADR_DIR = old_adr_dir
+        _BASENAME_INDEX = old_basename_index
+        _MD_PATH_INDEX = old_md_path_index
+
     if fails:
         return 2
     print("OK: self-test 通过（CJK / 双连字符 / 链接折叠 / 重名 -N / 代码块跳过（标题与链接）/ 末段对齐 / 白名单注释归属 均正确）")
@@ -675,6 +901,7 @@ def main() -> int:
     suppressed = 0
     files = list(iter_md_files())
     for md in files:
+        src = rel_posix(md)
         for url in extract_links(md):
             target, anchor = resolve_target(md, url)
             if target is None:
@@ -684,9 +911,9 @@ def main() -> int:
                 # MUST NOT 改写（修它等于篡改历史快照），而迁址不属「写错了」——
                 # 可见性保留（供人工核对新址），不计 broken、不影响退出码。
                 if _is_historical(md):
-                    hist_stale.append((str(md), url))
+                    hist_stale.append((src, url))
                 else:
-                    broken.append((str(md), url))
+                    broken.append((src, url))
                 continue
             # 历史留档跳过锚点校验：其中的锚点指向的是**写就当时**的目标文档结构，
             # 目标标题后来改名并不使这份留档出错——修它等于篡改历史快照，不修又会
@@ -695,20 +922,20 @@ def main() -> int:
                     and target.is_file() and not _in_docsite(target)
                     and not _is_historical(md)
                     and anchor not in file_slugs(target)):
-                broken.append((str(md), url))
+                broken.append((src, url))
         if _is_historical(md):
             continue
         for num in extract_backtick_adr_refs(md):
             if not resolve_adr_token(num):
-                broken.append((str(md), f"`ADR-{num}`"))
+                broken.append((src, f"`ADR-{num}`"))
         for token in extract_backtick_md_refs(md):
             if resolve_md_token(md, token):
                 continue
-            if (str(md), token) in allowlist:
-                consumed.add((str(md), token))
+            if (src, token) in allowlist:
+                consumed.add((src, token))
                 suppressed += 1
                 continue
-            candidates.append((str(md), f"`{token}`"))
+            candidates.append((src, f"`{token}`"))
 
     exit_code = 0
     if broken:
