@@ -1,6 +1,6 @@
 ---
 status: active
-last_updated: 2026-12-14
+last_updated: 2026-12-18
 ---
 
 # 栈适配层：uni-app x（uvue / UTS，目标微信小程序）
@@ -65,7 +65,7 @@ last_updated: 2026-12-14
 ### 3.1 UTS 语言纪律（编译器不拦的坑，违者运行时炸）
 
 - 对象字面量 MUST 具名 type + `as` 断言；`??` 可空需三元收窄；判空用 `== null`（UTS 侧 `undefined` 不存在，可空惯用 `| null`）；`unknown` 类型不支持（→ `any`）。
-- 函数局部 `const` MUST NOT 与顶层 `ref` / `computed` 同名——TDZ use-before-declaration，编译器不拦、运行时 ReferenceError。
+- **TDZ（use-before-declaration）两种形态，编译器均不拦、运行时才炸**：① 函数局部 `const` MUST NOT 与顶层 `ref` / `computed` 同名——运行时 ReferenceError；② `type X = {…}` 字面量类型编译为运行时类并占其源位置——模块顶层 `new X()` MUST 写在该 type 声明之后（2026-12 实证：type 声明置于文件末尾，页面首屏白屏）。
 - 微信专属 API（`wx.*`、`uni.getAccountInfoSync` 等）MUST 以条件编译 `#ifdef MP-WEIXIN` 包裹；仅 APP 端的能力 MUST 显式 `#ifdef APP`，MUST NOT 依赖摇树剥离。
 - `pages.json` 允许且仅允许 uni 条件编译注释（`// #ifdef/#ifndef/#endif`）；条件块 MUST NOT 置于数组收尾位（注释剥离后悬挂逗号 = 严格 JSON 解析失败）；`"uni-app-x": {}` 节点 MUST NOT 删除。
 - `manifest.json` 纯 JSON，MUST NOT 写注释。
@@ -129,6 +129,7 @@ Connect-JSON unary 通道经 `uni.request` 落地（transport 分层硬要求不
 - **编译通道**：§2 的 HBuilderX 真编译是唯一类型 / 模板闸，挂合并门前。
 - **E2E**：微信开发者工具 `auto` 开自动化端口 + `miniprogram-automator`（测试工程 devDependency）驱动；逐页截图与关键交互断言。模拟器通过不构成真机证据（§2）。
 - **自动化判读纪律**（2026-12-14 实证）：automator 的跨组件选择器（`>>>`）不可靠——返回根节点或计数错，对其 `tap()` 静默无效，MUST NOT 以「点了没反应」判定组件内交互有缺陷。组件内元素的布局取证走组件作用域：`getCurrentPages()[n].$vm.$children[i].$scope.createSelectorQuery()`（页面作用域的 `createSelectorQuery` 进不到自定义组件）；交互触发不了时，用临时自动触发代码验证渲染，验证后 MUST 撤除并重编。**「布局矩形正常但不绘制」= 被裁剪或层级压住，MUST NOT 再调几何**（§3.2·4 / ·6）。`reLaunch` 等导航与 automator 存在时序竞态，导航后 MUST 等待再取 `currentPage`。
+- **开发者工具工具链墙**（2026-12 全量 UAT 实证）：以下各面在开发者工具档对 automator 恒不可达，MUST 在测试计划期直接归真机档——记受限、MUST NOT 记失败，MUST NOT 以 OS 级点击未响应判定交互缺陷。① vapor 自定义组件内的按钮（半屏弹层底部按钮 / 提交钮）：页面级 automator 口与 OS 级真实点击均多不派发；② toast 对 automator 不可见，瞬时反馈 MUST 以 OCR 连拍取证或归真机；③ `chooseMedia` / `chooseMessageFile` 对话框可开但应用侧回调不完成（选料 → 上传闭环不可达）；④ 输入类 `confirm` 事件不可派发，改经 `onLoad` 查询参数深链取证；⑤ `v-if` 链节点在编译产物带 `hidden` 属性、automator 元素查询跳过——渲染态断言取页面根元素 wxml 字符串，异步数据面以文本轮询等待。automator 会话结束后 MUST 在工具内「编译」冷启再开下一会话。
 - 生成物新鲜度 = 契约仓生成链对拍门（protobuf-connectrpc 栈 §2 形态），前端改动交付前 MUST 跑。
 
 ---

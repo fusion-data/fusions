@@ -1,6 +1,6 @@
 ---
 status: active
-last_updated: 2026-10-14
+last_updated: 2026-12-18
 compliance: L1  # 默认
 ---
 
@@ -643,6 +643,7 @@ List 风格 RPC MUST 支持分页。本规范定义两种分页模式，API 提�
 - 服务端查询模式：`WHERE id > decode(page_token) ORDER BY id LIMIT page_size + 1`，若结果 > page_size 则存在下一页，`next_page_token` = 最后一项的编码 id。
 - `next_page_token` 为空串表示无更多数据。
 - `total_size` 为 optional；服务端 SHOULD 在数据量可控时返回，大数据集下可省略。
+- 多列 keyset（非主键排序列 + 主键决胜）且两列排序方向不一致时，游标谓词 MUST 逐列展开、各列按自身方向书写：`WHERE (k < :last_k OR (k = :last_k AND id > :last_id)) ORDER BY k DESC, id ASC`；MUST NOT 用行值比较 `(k, id) < (:last_k, :last_id)`——行比较对所有列取同一方向，排序列同值密集时重取已下发行（重复 / 漏页）。
 
 ### 15.2 Offset-based 分页（备选）
 

@@ -1,6 +1,6 @@
 ---
 status: active
-last_updated: 2026-10-10
+last_updated: 2026-12-18
 ---
 
 # 栈适配层：Rust + PostgreSQL + sqlx
@@ -43,6 +43,8 @@ backend-layering §3.5 要求「若 SQL 驱动需额外 feature 才能直接 bin
 - **事务内吞错 = 事务中毒**：事务中任一语句失败后整个事务中止，后续语句统一报 `current transaction is aborted`——`unwrap_or_default()` 等吞掉的错误会把真因转移到后续第一条报错语句。事务内查询 MUST NOT 无痕吞错：失败 MUST 至少留 warn 日志，且该事务 MUST 视为不可继续（2026-10-10 实证：被吞的列错误转移到三条语句之后的查询才报 internal，真因靠 psql 逐语句复现定位）。
 - **NOT NULL DEFAULT 列 MUST NOT 显式绑 `None`**：显式 NULL 覆盖列默认值 → 违反非空约束；可空配置字段绑定时按 DDL 默认语义 `unwrap_or(默认值)`。**prost 生成枚举的 `unwrap_or_default()` 是 CHECK 域陷阱**：proto 枚举默认 0，常落在 DB `CHECK (IN …)` 域外——枚举列绑定 MUST 显式选域内默认值（2026-10-10 实证：`delivery CHECK (1..3)`、`ship_timing CHECK (1..2)` 下默认 0 违反约束）。
 - **RLS 下 `SELECT … FOR UPDATE` 按行的 UPDATE policy 判定可见性**（非 SELECT policy）：无 UPDATE 权限的主体锁行返回零行而非报错——「跨主体写」路径的行锁 MUST 在目标行属主语境执行：先普通 SELECT 载入归属 → 切换会话语境 → 再行锁（同一行锁，并发互斥语义不变；2026-10-10 实证：participant 语境锁组织侧活动行塌缩为 0 行 → 报名链路全量 not_found，psql 同事务普通 SELECT 可见 / FOR UPDATE 零行对照复现）。项目级谓词矩阵与语境切换规则属项目设计文档。
+- **RLS 表的 `UPDATE … WHERE` / `DELETE … WHERE` 目标行先受 SELECT 策略过滤**：写臂已授不等于可达——执行语境缺该表的读臂时写语句静默零行、不报错。系统语境的批处理写（状态推进 / 镜像同步 / 清理）MUST 同时具备读臂，或改走 definer 窄口；目标表缺对应 `UPDATE` / `DELETE` 策略时同样默认拒绝、静默零行（2026-12 实证：读臂缺失的同形缺陷连出三轮，SELECT 可见性单测全过而写入恒零行）。
+- **非宏查询的 `$n` 是按编号的位置参数**：第 k 次 `bind()` 对应 `$k`，与占位符在 SQL 文本中的出现顺序无关。占位符跳号（如自 `$2` 起）或乱序书写时，按文本顺序绑定即整体错位——类型恰好兼容的位静默串值，不兼容的位到运行时解码期才报错（2026-12 实证：timestamptz 绑到 uuid 位）。同一条非宏 SQL 的占位符 MUST 自 `$1` 连续编号，MUST 按编号顺序 `bind()`。
 
 ## 3. 换栈映射判据
 
