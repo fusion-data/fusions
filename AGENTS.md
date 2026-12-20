@@ -39,4 +39,4 @@ grep -rniE 'hetuos|hetu-creative|hylx|careos|chiying|hetu-chiying|gongshu' --inc
 
 ## 本仓 skills
 
-`.agents/skills/` 下 `fusions` / `axum-tower` / `committing` / `rust-best-practices` 是框架自带 skill（其中 `rust-best-practices` 是 Apollo MIT 上游副本，attribution 须保留，内容不可改）。改这些 skill = 改本仓文件。
+`.agents/skills/` 下 `fusions` / `axum-tower` / `committing` / `rust-skills` 是框架自带 skill（其中 `rust-skills` 是上游 [leonardomso/rust-skills](https://github.com/leonardomso/rust-skills) 的 MIT 原样副本——钉 commit `0e94a9e`〔v1.7.0〕，只含 `SKILL.md` / `rules/` / `references/` / `LICENSE`；attribution 须保留，内容不可改；升级 = 按新 commit 整体重导出这四项）。改这些 skill = 改本仓文件。

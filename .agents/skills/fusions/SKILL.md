@@ -459,7 +459,7 @@ Aggregate-gated but with its own sub-features: `fusion-mail`
 
 ## Error handling
 
-> Precedence: in fusions workspaces the `DataError` pipeline below is authoritative — binaries return `fusions::Result<()>` from `main`; the generic "thiserror for libraries / anyhow for binaries" advice (e.g. rust-best-practices skill) does not apply here.
+> Precedence: in fusions workspaces the `DataError` pipeline below is authoritative — binaries return `fusions::Result<()>` from `main`; the generic "thiserror for libraries / anyhow for binaries" advice (e.g. rust-skills `err-thiserror-lib` / `err-anyhow-app`) does not apply here.
 
 ```rust
 use fusions::{DataError, Result, codes};
