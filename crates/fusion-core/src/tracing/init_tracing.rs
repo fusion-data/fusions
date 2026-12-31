@@ -4,6 +4,7 @@ use fusion_common::time::{self, FixedOffset};
 use init_tracing_opentelemetry::{Guard, TracingConfig};
 use log::Level;
 use tracing::{Subscriber, debug, info, subscriber::DefaultGuard};
+use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_subscriber::{
   Registry,
   filter::EnvFilter,
@@ -32,21 +33,19 @@ pub(crate) fn init_tracing_guard() -> (DefaultGuard, Option<String>) {
   };
   let fixed_offset = time::local_offset();
   let (layer, original_rust_log) = build_loglevel_filter_layer(&c);
-  let subscriber = tracing_subscriber::registry()
-    .with(layer)
-    .with(stdout_fmt_layer(*fixed_offset, &c))
-    .with(file_fmt_layer(&temporary_app_name(), *fixed_offset, &c));
+  let subscriber = tracing_subscriber::registry().with(layer).with(stdout_fmt_layer(*fixed_offset, &c));
 
   (::tracing::subscriber::set_default(subscriber), original_rust_log)
 }
 
-fn temporary_app_name() -> String {
-  std::env::var("FUSION__APP__NAME")
-    .or_else(|_| std::env::var("FUSION_APP_NAME"))
-    .unwrap_or_else(|_| "fusion".to_string())
+/// Keep the guards alive until all application tasks have stopped logging.
+#[must_use]
+pub struct TracingGuards {
+  _otel: Option<Guard>,
+  _file: Option<WorkerGuard>,
 }
 
-pub fn init_subscribers(setting: &FusionSetting) -> Result<Option<Guard>> {
+pub fn init_subscribers(setting: &FusionSetting) -> Result<TracingGuards> {
   let (_tmp_guard, _) = init_tracing_guard();
 
   // 桥接 `log` crate（log::info!/warn!/error! 等）到全局 tracing subscriber。
@@ -59,7 +58,14 @@ pub fn init_subscribers(setting: &FusionSetting) -> Result<Option<Guard>> {
   info!("init logging & tracing");
   info!("Loaded the LogSetting is:\n{}", toml::to_string(c).unwrap());
 
-  if c.otel().enable {
+  let (writer, worker) = if c.log_writers.iter().any(LogWriterType::is_file) {
+    let appender = tracing_appender::rolling::daily(&c.log_dir, format!("{}.log", setting.app().name()));
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+    (Some(writer), Some(guard))
+  } else {
+    (None, None)
+  };
+  let otel = if c.otel().enable {
     unsafe {
       std::env::set_var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", &c.otel().exporter_otlp_endpoint);
       std::env::set_var("OTEL_TRACES_SAMPLER", &c.otel().traces_sample);
@@ -69,28 +75,28 @@ pub fn init_subscribers(setting: &FusionSetting) -> Result<Option<Guard>> {
     let guard = TracingConfig::default()
       .with_log_directives("info,tokio::task=trace,tokio::task::waker=warn")
       .with_span_events(tracing_subscriber::fmt::format::FmtSpan::NONE)
-      .init_subscriber_ext(|subscriber| {
-        subscriber.with(file_fmt_layer(setting.app().name(), *setting.app().time_offset(), c))
-      })
+      .init_subscriber_ext(|subscriber| subscriber.with(file_fmt_layer(writer, *setting.app().time_offset(), c)))
       .map_err(|e| CoreError::tracing(format!("Init tracing & otel failed, error: {}", e)))?;
-    Ok(Some(guard))
+    Some(guard)
   } else {
-    let subscriber = transform_identity(setting, tracing_subscriber::registry());
+    let subscriber = transform_identity(setting, tracing_subscriber::registry(), writer);
     tracing::subscriber::set_global_default(subscriber)
       .map_err(|e| CoreError::tracing(format!("Set global default traceing subscriber failed, error: {}", e)))?;
-    Ok(None)
-  }
+    None
+  };
+  Ok(TracingGuards { _otel: otel, _file: worker })
 }
 
 fn transform_identity(
   setting: &FusionSetting,
   subscriber: Registry,
+  writer: Option<NonBlocking>,
 ) -> impl Subscriber + for<'a> LookupSpan<'a> + Send + Sync {
   let c = setting.log();
   subscriber
     .with(build_loglevel_filter_layer(c).0)
     .with(stdout_fmt_layer(*setting.app().time_offset(), c))
-    .with(file_fmt_layer(setting.app().name(), *setting.app().time_offset(), c))
+    .with(file_fmt_layer(writer, *setting.app().time_offset(), c))
 }
 
 #[must_use]
@@ -151,31 +157,15 @@ where
 }
 
 pub fn file_fmt_layer<S>(
-  app_name: &str,
+  writer: Option<NonBlocking>,
   fixed_offset: FixedOffset,
   c: &LogSetting,
-) -> Option<
-  fmt::Layer<
-    S,
-    fmt::format::JsonFields,
-    Format<fmt::format::Json, Chrono>,
-    tracing_appender::rolling::RollingFileAppender,
-  >,
->
+) -> Option<fmt::Layer<S, fmt::format::JsonFields, Format<fmt::format::Json, Chrono>, NonBlocking>>
 where
   S: Subscriber,
   for<'a> S: LookupSpan<'a>,
 {
-  use std::path::Path;
-  if c.log_writers.iter().any(|lw| lw.is_file()) {
-    //.with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
-    let path = Path::new(&c.log_dir);
-    let file_appender = tracing_appender::rolling::daily(path, format!("{}.log", app_name));
-    let l = _fmt_layer(fixed_offset, c).json().with_writer(file_appender);
-    Some(l)
-  } else {
-    None
-  }
+  writer.map(|writer| _fmt_layer(fixed_offset, c).json().with_writer(writer))
 }
 
 fn _fmt_layer<S>(fixed_offset: FixedOffset, c: &LogSetting) -> fmt::Layer<S, DefaultFields, Format<Full, Chrono>>
